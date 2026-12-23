@@ -5,7 +5,7 @@ import AppKit
 @MainActor
 final class FileOps {
     static let shared = FileOps()
-    static let didFinish = Notification.Name("MfinderFilesChanged")
+    static let didFinish = Notification.Name("MinderFilesChanged")
     let undo = UndoManager()
 
     struct Done { let source: URL; let result: URL; let replacedInBin: URL? }

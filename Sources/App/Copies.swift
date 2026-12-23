@@ -34,7 +34,7 @@ final class CopyTask {
         let what = record.items.count == 1 ? sources[0].lastPathComponent : "\(record.items.count) items"
         return "\(record.isMove ? "Move" : "Copy") \(record.number): \(Naming.toDisplay(what)) → \(Places.displayName(folder))"
     }
-    /// Worth remembering if Mfinder closes now.
+    /// Worth remembering if Minder closes now.
     var isUnfinished: Bool {
         guard let report else { return true }
         return !record.items.isEmpty && !report.succeeded && (record.hadStarted || report.interrupted)
@@ -151,13 +151,14 @@ final class CheckTask {
     }
 }
 
-/// Every copy in Mfinder, and the window that shows them.
+/// Every copy in Minder, and the window that shows them.
 @MainActor
 final class CopyCenter: NSObject {
     static let shared = CopyCenter()
     private(set) var copies: [CopyTask] = []
     private(set) var checks: [CheckTask] = []
     private var window: CopiesWindow?
+    // The folder keeps the app's earlier name on purpose, so nothing saved there is lost.
     private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Mfinder/unfinished.json")
 

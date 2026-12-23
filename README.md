@@ -1,4 +1,4 @@
-# Mfinder
+# Minder
 
 **A file manager for your Mac that checks every copy, with a sidebar you can lock so nothing gets dragged out by accident.**
 
@@ -13,16 +13,16 @@ Needs macOS 13 or later, on Apple Silicon or Intel. Free and open source.
 
 ## Build
 
-    cd path/to/Mfinder
+    cd path/to/Minder
     bash build.sh install
 
 If it says the command line tools are missing, run `xcode-select --install` first. That runs the tests, builds the app and puts it in Applications. `bash build.sh` on its own only builds and opens it.
 
-`bash build.sh test` runs Mfinder's logic tests, then Copy Done's self-test using two temporary disk images.
+`bash build.sh test` runs Minder's logic tests, then Copy Done's self-test using two temporary disk images.
 
 ## Permissions
 
-macOS asks before Mfinder reads Desktop, Documents, Downloads and external drives. The Bin needs System Settings > Privacy & Security > Full Disk Access. Rebuilding changes the app's signature, so macOS may ask again.
+macOS asks before Minder reads Desktop, Documents, Downloads and external drives. The Bin needs System Settings > Privacy & Security > Full Disk Access. Rebuilding changes the app's signature, so macOS may ask again.
 
 ## The lock
 
@@ -69,7 +69,7 @@ Copies use the engine from [Copy Done](https://github.com/RWiwNwvQPSSHclWoCVXwue
 
 Built from [Name Fixer](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/DriveNameFixer) 1.1.
 
-- Before copying to an exFAT, FAT or NTFS drive, Mfinder checks the names for characters the drive doesn't allow, clashes, and names or paths that are too long. If it finds any, choose **Review Names**, **Copy Anyway** or **Cancel**.
+- Before copying to an exFAT, FAT or NTFS drive, Minder checks the names for characters the drive doesn't allow, clashes, and names or paths that are too long. If it finds any, choose **Review Names**, **Copy Anyway** or **Cancel**.
 - Reviewing renames the **originals**, one at a time, and only when you click **Approve Rename**. **Undo Last Rename** steps back while the window is open. **Copy Now** then starts the copy.
 - Renaming can break links in apps that remember where files are, such as Rekordbox.
 - **File > Check Names** checks the selection, or the whole folder, at any time. **File > Check Names Before Copying** turns the automatic check on or off.
@@ -80,7 +80,7 @@ Built from [Name Fixer](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/DriveN
 Use the **Saved** menu, or the star in the toolbar.
 
 - A **layout** opens a pair of folders as panes or tabs, with the views you had.
-- A **sync** opens a comparison of two folders. Nothing is copied until you've seen the list and clicked Copy. It can offer itself when its drive is connected and Mfinder is open.
+- A **sync** opens a comparison of two folders. Nothing is copied until you've seen the list and clicked Copy. It can offer itself when its drive is connected and Minder is open.
 - Drives are recognised by their built-in ID, so a renamed drive still works and a different drive with the same name isn't mistaken for it.
 - **Manage Saved** renames, deletes, and shows when each sync last had nothing left to copy.
 
@@ -105,7 +105,7 @@ Renaming can break links in apps that remember where files are, such as Rekordbo
 - Each file is compared again, byte for byte, just before it goes to the Bin.
 - It doesn't look inside apps and libraries, and skips files that are only in the cloud. On a Mac-formatted drive, some copies share space, so removing them may free less than shown.
 
-**Disk Space** shows what takes up the most room. Double-click a folder to look inside. It counts what each file really occupies. macOS snapshots and folders Mfinder can't read aren't included, so turn on Full Disk Access for a fuller picture.
+**Disk Space** shows what takes up the most room. Double-click a folder to look inside. It counts what each file really occupies. macOS snapshots and folders Minder can't read aren't included, so turn on Full Disk Access for a fuller picture.
 
 ## Safety
 

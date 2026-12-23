@@ -27,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         guard CopyCenter.shared.isRunning else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "A copy is still running"
-        alert.informativeText = "If you quit now it will be incomplete. You can continue it the next time you open Mfinder."
+        alert.informativeText = "If you quit now it will be incomplete. You can continue it the next time you open Minder."
         alert.addButton(withTitle: "Keep Copying"); alert.addButton(withTitle: "Quit Anyway")
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
@@ -69,13 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         func function(_ n: Int) -> String { String(Character(UnicodeScalar(UInt32(NSF1FunctionKey + n - 1))!)) }
         func arrow(_ n: Int) -> String { String(Character(UnicodeScalar(UInt32(n))!)) }
 
-        menu("Mfinder") { m in
-            add(m, "About Mfinder", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+        menu("Minder") { m in
+            add(m, "About Minder", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
             m.addItem(.separator())
-            add(m, "Hide Mfinder", #selector(NSApplication.hide(_:)), "h")
+            add(m, "Hide Minder", #selector(NSApplication.hide(_:)), "h")
             add(m, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
             m.addItem(.separator())
-            add(m, "Quit Mfinder", #selector(NSApplication.terminate(_:)), "q")
+            add(m, "Quit Minder", #selector(NSApplication.terminate(_:)), "q")
         }
         menu("File") { m in
             add(m, "New Window", #selector(newWindow(_:)), "n")

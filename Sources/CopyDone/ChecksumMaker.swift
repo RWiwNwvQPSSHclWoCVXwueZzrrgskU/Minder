@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-/// Mfinder addition. Writes checksum files for a copy that is already in place,
+/// Minder addition. Writes checksum files for a copy that is already in place,
 /// by reading it back from the drive. It never changes the copy, and it saves a
 /// list only for an item it could read from start to finish.
 ///

@@ -4,7 +4,8 @@ import AppKit
 @MainActor
 final class SavedStore: NSObject, NSMenuDelegate {
     static let shared = SavedStore()
-    static let didChange = Notification.Name("MfinderSavedChanged")
+    static let didChange = Notification.Name("MinderSavedChanged")
+    // The folder keeps the app's earlier name on purpose, so nothing saved there is lost.
     private let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Mfinder/saved.json")
     private(set) lazy var items = SavedItems.load(file)
     private var offers: [OfferPanel] = []

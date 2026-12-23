@@ -168,7 +168,7 @@ for path in args.dropFirst(2) {
     r = run(source, sums, resume: true)
     check(r.checksumFiles.isEmpty, "no checksums are saved with the option off", describe(r))
 
-    // Mfinder: copying under another name
+    // Minder: copying under another name
     let renamed = destination.appendingPathComponent("Original 2")
     r = CopyEngine().run(sources: [source], destination: destination, resume: false,
                          newNames: [source.path: "Original 2"]) { _ in }
@@ -177,7 +177,7 @@ for path in args.dropFirst(2) {
                          newNames: [source.path: "Original 2"]) { _ in }
     check(!r.started && r.alreadyThere, "the other name is protected too", describe(r))
 
-    // Mfinder: one copy reaching into several folders, as a sync does
+    // Minder: one copy reaching into several folders, as a sync does
     let tree = destination.appendingPathComponent("Tree")
     try fm.createDirectory(at: tree.appendingPathComponent("a/b"), withIntermediateDirectories: true)
     let note = source.appendingPathComponent("note.txt"), deep = source.appendingPathComponent("Folder é")

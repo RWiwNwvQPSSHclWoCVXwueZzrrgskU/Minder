@@ -9,7 +9,7 @@ struct CopyItem: Codable, Equatable {
     var replaces: Bool { finalName != workingName }
 }
 
-/// Everything needed to carry on with a copy after Mfinder has been closed.
+/// Everything needed to carry on with a copy after Minder has been closed.
 struct CopyRecord: Codable, Equatable {
     var number: Int
     var items: [CopyItem]
@@ -42,7 +42,7 @@ struct CopyRecord: Codable, Equatable {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(records).write(to: file, options: .atomic)
-        } catch { NSLog("Mfinder could not save its unfinished copies: %@", "\(error)") }
+        } catch { NSLog("Minder could not save its unfinished copies: %@", "\(error)") }
     }
 }
 

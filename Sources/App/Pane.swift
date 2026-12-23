@@ -197,7 +197,7 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
             items = []
             let e = error as NSError
             denied = e.code == NSFileReadNoPermissionError || (e.userInfo[NSUnderlyingErrorKey] as? NSError)?.code == Int(EPERM)
-            note = denied ? "macOS is blocking access to this folder. Turn on Mfinder under Full Disk Access, then reopen it." : error.localizedDescription
+            note = denied ? "macOS is blocking access to this folder. Turn on Minder under Full Disk Access, then reopen it." : error.localizedDescription
         }
         message.stringValue = note; message.isHidden = note.isEmpty
         accessButton.isHidden = !denied

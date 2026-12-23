@@ -131,7 +131,7 @@ struct NameFixerDetail: View {
                 Text(model.why ?? " ").font(.callout).foregroundColor(.red)
             }
             HStack {
-                Button("Show in Mfinder") {
+                Button("Show in Minder") {
                     BrowserWindowController.reveal(URL(fileURLWithPath: item.path))
                 }
                 if model.canGoUp { Button("Shorten Folder Above Instead\u{2026}") { model.showFolderAbove() } }

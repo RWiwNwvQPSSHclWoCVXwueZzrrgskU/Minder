@@ -150,7 +150,7 @@ final class CopyEngine: @unchecked Sendable {
     private var collectHashes = false
     private var hashes: [String: String] = [:]
 
-    // Mfinder addition: names to copy items under, by the original's path.
+    // Minder addition: names to copy items under, by the original's path.
     private var newNames: [String: String] = [:]
     private func copyName(_ source: URL) -> String { newNames[source.path] ?? source.lastPathComponent }
     // Names to use in checksum files, for items that will be renamed afterwards.

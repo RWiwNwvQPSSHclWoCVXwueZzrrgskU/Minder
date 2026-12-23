@@ -19,7 +19,7 @@ final class SpaceWindow: ToolWindow {
         place = label(""); place.font = .boldSystemFont(ofSize: 13)
         drive = label(""); drive.textColor = .secondaryLabelColor
         up = .make("Up") { [weak self] in if let p = self?.here?.parent { self?.go(p) } }
-        show = .make("Show in Mfinder") { [weak self] in self?.reveal() }
+        show = .make("Show in Minder") { [weak self] in self?.reveal() }
         again = .make("Measure Again") { [weak self] in self?.measure() }
         access = .make("Open Privacy Settings…") {
             if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") { NSWorkspace.shared.open(u) }

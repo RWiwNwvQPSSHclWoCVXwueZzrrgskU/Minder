@@ -1,6 +1,6 @@
 import Foundation
 
-/// Mfinder addition. Checks the chosen items themselves as well as everything inside
+/// Minder addition. Checks the chosen items themselves as well as everything inside
 /// them, since all of their names get copied. Only reads names.
 func scanSelection(_ roots: [String], options: Options, progress: (Int) -> Void = { _ in },
                    cancelled: () -> Bool = { false }) -> ScanResult {

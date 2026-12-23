@@ -4,7 +4,7 @@ import Foundation
 /// Every change passes through here, and every change is refused while locked,
 /// so a slip in the interface still cannot alter the sidebar.
 final class SidebarStore {
-    static let didChange = Notification.Name("MfinderSidebarDidChange")
+    static let didChange = Notification.Name("MinderSidebarDidChange")
     private let defaults: UserDefaults
     private(set) var favourites: [String]
     /// Hidden locations, with the name each had, so one can be shown again while its drive is away.
