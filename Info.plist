@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Mfinder</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.volume</string>
+			</array>
+		</dict>
+	</array>
+	<key>CFBundleExecutable</key>
+	<string>Mfinder</string>
+	<key>CFBundleIconFile</key>
+	<string>Mfinder</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.holdfast.app</string>
+	<key>CFBundleName</key>
+	<string>Mfinder</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Mfinder shows and manages the files in this location.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Mfinder shows and manages the files in this location.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Mfinder shows and manages the files in this location.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>Mfinder shows and manages the files in this location.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Mfinder shows and manages the files in this location.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Mfinder shows and manages the files in this location.</string>
+</dict>
+</plist>
