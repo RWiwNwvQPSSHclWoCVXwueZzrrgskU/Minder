@@ -1,6 +1,15 @@
 # Mfinder
 
-A Mac file manager with two panes and a sidebar you can lock. Needs macOS 13 or later.
+**A file manager for your Mac that checks every copy, with a sidebar you can lock so nothing gets dragged out by accident.**
+
+- **Two folders at once:** side by side or as tabs, and you can save the layouts you use most.
+- **Checked copies:** every file is read back and compared with the original. If a copy is interrupted, it carries on with only what's missing.
+- **Compare and sync:** see what's different between two folders, then choose what to copy. Save the ones you do often.
+- **Name checks:** finds file names a drive won't accept before you copy to it, and helps you fix them.
+- **Tidying up:** find duplicate files, see what's using your disk space, and rename lots of files at once.
+- **Safe by design:** you can undo copies, moves and renames, and replaced files go to the Bin.
+
+Needs macOS 13 or later, on Apple Silicon or Intel. Free and open source.
 
 ## Build
 
