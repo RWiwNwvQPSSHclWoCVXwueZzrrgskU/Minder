@@ -33,6 +33,7 @@ cp Info.plist "$app/Contents/Info.plist"
 cp Minder.icns "$app/Contents/Resources/Minder.icns"
 xattr -cr "$app"
 codesign --force --sign - "$app"
+codesign --verify --strict "$app"
 rm -f Minder.zip; ditto -c -k --keepParent "$app" Minder.zip      # for sharing
 echo "Built $PWD/$app"
 if [ "$mode" != install ]; then open "$app"; exit; fi

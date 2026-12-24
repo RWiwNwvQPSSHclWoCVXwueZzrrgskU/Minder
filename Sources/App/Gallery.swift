@@ -40,7 +40,8 @@ final class GalleryFileView: IconFileView {
     }
     override func selectionMoved() {
         super.selectionMoved()
-        let item = selection.count == 1 ? selection[0] : nil
+        let selection = self.selection
+        let item = selection.count == 1 ? selection.first : nil
         caption.stringValue = item.map { [$0.name, $0.kind, $0.isDirectory ? "" : $0.sizeText, $0.dateText].filter { !$0.isEmpty }.joined(separator: "   ") }
             ?? (selection.isEmpty ? "" : "\(selection.count) items selected")
         guard item?.url.path != shown || item == nil else { return }

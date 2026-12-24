@@ -60,7 +60,7 @@ final class NameFixerModel: ObservableObject {
         if panel.runModal() == .OK, !panel.urls.isEmpty {
             roots = panel.urls.map(\.path)
             copyNow = nil           // no longer what the copy was going to take
-            history = []
+            // History remains available, with confirmation outside the selection.
             startScan()
         }
     }
@@ -171,7 +171,22 @@ final class NameFixerModel: ObservableObject {
 
     /// Reverses the most recent rename. Called only by the Undo button.
     func undo() {
-        guard !cooling, let last = history.last else { return }
+        guard !cooling, !scanning, let last = history.last else { return }
+        let path = Disk.join(last.item.parent, last.newName)
+        let elsewhere = !roots.contains { isInside(path, $0) }
+        if elsewhere {
+            let prompt = NSAlert()
+            prompt.messageText = "Undo a rename outside this selection?"
+            prompt.informativeText = "In \(last.item.parent), rename “\(finderName(last.newName))” back to “\(finderName(last.item.name))”?"
+            prompt.addButton(withTitle: "Cancel")
+            prompt.addButton(withTitle: "Undo Rename")
+            guard prompt.runModal() == .alertSecondButtonReturn,
+                  history.last?.item.id == last.item.id else { return }
+        }
+        guard let kind = kindOnDisk(path), (kind == .folder) == last.item.isFolder else {
+            error = "The item has moved or changed type. Scan again."
+            return
+        }
         do {
             try renameItem(parent: last.item.parent, from: last.newName, to: last.item.name)
         } catch {
@@ -180,6 +195,20 @@ final class NameFixerModel: ObservableObject {
         }
         history.removeLast()
         updateRoots(&roots, from: last.item.parent + "/" + last.newName, to: last.item.path)
+        if elsewhere {
+            onRename()
+            log("UNDONE", last.item.parent, last.newName, last.item.name)
+            pause()
+            startScan()
+            return
+        }
+        // A rescan may have changed the affected rows or their path limits.
+        if pending.contains(where: { $0.path == path }) || skipped.contains(where: { $0.path == path }) {
+            onRename()
+            log("UNDONE", last.item.parent, last.newName, last.item.name)
+            startScan()
+            return
+        }
         pending.append(contentsOf: last.solved)
         if last.item.isFolder { moveChildren(from: last.item.parent + "/" + last.newName, to: last.item.path) }
         pending.insert(last.item, at: 0)

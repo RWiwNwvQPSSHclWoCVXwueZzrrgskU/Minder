@@ -398,6 +398,7 @@ final class ProgressPanel: NSObject {
 final class FolderWatcher {
     private var sources: [String: DispatchSourceFileSystemObject] = [:]
     private var pending = false
+    private var generation = 0
     private let onChange: () -> Void
     init(onChange: @escaping () -> Void) { self.onChange = onChange }
 
@@ -408,7 +409,13 @@ final class FolderWatcher {
             let fd = open(path, O_EVTONLY)
             guard fd >= 0 else { continue }
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .delete, .rename], queue: .main)
-            source.setEventHandler { [weak self] in DispatchQueue.main.async { self?.fire() } }
+            let token = generation
+            source.setEventHandler { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.generation == token, self.sources[path] != nil else { return }
+                    self.fire()
+                }
+            }
             source.setCancelHandler { close(fd) }
             source.resume()
             sources[path] = source
@@ -417,11 +424,13 @@ final class FolderWatcher {
     private func fire() {
         guard !pending else { return }
         pending = true
+        let token = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.pending = false; self?.onChange()
+            guard let self, self.generation == token else { return }
+            self.pending = false; self.onChange()
         }
     }
-    func stop() { sources.values.forEach { $0.cancel() }; sources = [:] }
+    func stop() { generation &+= 1; pending = false; sources.values.forEach { $0.cancel() }; sources = [:] }
 }
 
 /// Drag rules, the same as Finder: move within a drive, copy between drives,

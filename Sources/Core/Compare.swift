@@ -145,7 +145,7 @@ extension CopyRecord {
     /// Items for a sync: names are paths below the destination, so one copy can
     /// reach many folders. An item being updated keeps its old version until the end.
     static func syncItems(_ rows: [CompareRow], from: String, to: String, toRight: Bool, exists: (URL) -> Bool) -> [CopyItem] {
-        var claimed = Set<String>()
+        var claimed = Set(rows.map { (toRight ? $0.rightPath : $0.leftPath).lowercased() })
         return rows.map { row in
             let source = Disk.join(from, toRight ? row.leftPath : row.rightPath)
             let final = toRight ? row.rightPath : row.leftPath

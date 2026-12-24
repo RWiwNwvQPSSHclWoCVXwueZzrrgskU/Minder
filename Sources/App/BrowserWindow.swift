@@ -54,7 +54,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
         side.minimumThickness = 170; side.maximumThickness = 340
         leftItem = NSSplitViewItem(viewController: left)
-        for i in [leftItem, rightItem] { i.minimumThickness = 260 }
+        for i in [leftItem, rightItem] { i.minimumThickness = 260; i.holdingPriority = NSLayoutConstraint.Priority(251) }
+        side.holdingPriority = NSLayoutConstraint.Priority(300)          // the sidebar keeps its width; the folders share the rest
         leftItem.canCollapse = false; rightItem.canCollapse = false      // only the layout hides them
         split.addSplitViewItem(side); split.addSplitViewItem(leftItem); split.addSplitViewItem(rightItem)
 
@@ -86,6 +87,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
                 self.activate(chosen)
                 chosen.focus()
             }
+            pane.closeTab = { [weak self] in self?.closeTab($0) }
             pane.openTab = { [weak self] in Self.open($0, tabbedWith: self?.window) }
         }
         sidebar.onOpen = { [weak self] in
@@ -93,6 +95,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             self.active.navigate($0)
             self.active.focus()
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(sidesResized(_:)), name: NSSplitView.didResizeSubviewsNotification, object: split.splitView)
         let toolbar = NSToolbar(identifier: "browser")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -112,7 +115,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     private func paneChanged(_ pane: PaneController) {
         Prefs.set(pane.location.path, "\(pane === left ? "left" : "right").folder")
         let titles = [left, right].map { Places.displayName($0.location) }
-        for p in [left, right] { p.tabs.show(titles, selected: active === left ? 0 : 1) }
+        for p in [left, right] { p.showTabs(titles, selected: active === left ? 0 : 1) }
         guard pane === active else { return }
         window?.title = Places.displayName(pane.location)
         window?.representedURL = pane.location
@@ -131,7 +134,30 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     @objc func showOnePane(_ sender: Any?) { setLayout(.single) }
     @objc func showTwoPanes(_ sender: Any?) { setLayout(.panes) }
     @objc func showTwoTabs(_ sender: Any?) { setLayout(.tabs) }
-    @objc private func layoutPicked(_ sender: NSSegmentedControl) { setLayout(WindowLayout.allCases[max(sender.selectedSegment, 0)]) }
+    @objc private func layoutPicked(_ sender: NSSegmentedControl) {
+        guard WindowLayout.allCases.indices.contains(sender.selectedSegment) else { return }
+        setLayout(WindowLayout.allCases[sender.selectedSegment])
+    }
+
+    /// The way Minder first looks: the sidebar, and two lists side by side at the same
+    /// width. The folders you have open stay open.
+    @objc func resetView(_ sender: Any?) {
+        split.splitViewItems.first?.isCollapsed = false
+        left.resetView(); right.resetView()
+        setLayout(.panes)
+        activate(active)
+        active.focus()
+        DispatchQueue.main.async { [weak self] in self?.evenPanes() }
+    }
+
+    /// The x on a tab: that folder goes away and the other one fills the window.
+    private func closeTab(_ index: Int) {
+        guard layout == .tabs else { return }
+        let kept = index == 0 ? right : left
+        activate(kept)
+        if kept === right { left.setMode(right.mode) }
+        setLayout(.single)
+    }
 
     private func setLayout(_ new: WindowLayout) {
         layoutControl?.selectedSegment = WindowLayout.allCases.firstIndex(of: new) ?? 1
@@ -149,6 +175,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         DispatchQueue.main.async { [weak self] in self?.evenPanes() }
     }
     private func applyLayout() {
+        if layout != .panes { sameWidth?.isActive = false; sameWidth = nil }     // before a side is hidden
         left.setLayout(layout); right.setLayout(layout)
         switch layout {
         case .single: showOnly(left)
@@ -162,11 +189,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
         if shown.isCollapsed { shown.isCollapsed = false }
         if !hidden.isCollapsed { hidden.isCollapsed = true }
     }
+    /// Makes both sides the same width, and keeps them so until you drag the line between them.
     private func evenPanes() {
-        guard layout == .panes else { return }
-        split.splitView.layoutSubtreeIfNeeded()
-        let start = left.view.frame.minX, end = right.view.frame.maxX
-        if end > start { split.splitView.setPosition((start + end) / 2, ofDividerAt: 1) }
+        sameWidth?.isActive = false
+        sameWidth = nil
+        let whole = split.splitView
+        guard layout == .panes, left.view.isDescendant(of: whole), right.view.isDescendant(of: whole) else { return }
+        let rule = left.view.widthAnchor.constraint(equalTo: right.view.widthAnchor)
+        rule.priority = NSLayoutConstraint.Priority(400)        // stronger than what a side would like, weaker than a drag
+        rule.isActive = true
+        sameWidth = rule
+        whole.layoutSubtreeIfNeeded()
+    }
+    private var sameWidth: NSLayoutConstraint?
+    @objc private func sidesResized(_ note: Notification) {
+        guard let rule = sameWidth, let window, !window.inLiveResize, NSEvent.pressedMouseButtons & 1 != 0,
+              NSApp.currentEvent?.type == .leftMouseDragged else { return }
+        // The first line is the sidebar's. Only the one in the middle changes this.
+        if let line = note.userInfo?["NSSplitViewDividerIndex"] as? Int, line != 1 { return }
+        rule.isActive = false
+        sameWidth = nil
     }
     @objc func swapPanes(_ sender: Any?) {
         let (a, b) = (left.location, right.location)
@@ -209,7 +251,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
     @objc override func newWindowForTab(_ sender: Any?) { Self.open(Places.home, tabbedWith: window) }
     @objc func find(_ sender: Any?) { searchItem?.beginSearchInteraction() }
     @objc private func modePicked(_ sender: NSSegmentedControl) {
-        active.setMode(ViewMode.order[max(sender.selectedSegment, 0)])
+        guard ViewMode.order.indices.contains(sender.selectedSegment) else { return }
+        active.setMode(ViewMode.order[sender.selectedSegment])
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
@@ -238,6 +281,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
 
     func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { FileOps.shared.undo }
     func windowWillClose(_ notification: Notification) {
+        NotificationCenter.default.removeObserver(self)
         left.tearDown(); right.tearDown()
         Self.all.removeAll { $0 === self }
     }
@@ -246,9 +290,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
 
     private static let modes = NSToolbarItem.Identifier("modes"), panes = NSToolbarItem.Identifier("panes"), savedID = NSToolbarItem.Identifier("saved")
     private static let folder = NSToolbarItem.Identifier("folder"), shareID = NSToolbarItem.Identifier("share"), searchID = NSToolbarItem.Identifier("search")
+    private static let resetID = NSToolbarItem.Identifier("resetView")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.modes, Self.panes, Self.savedID, Self.folder, Self.shareID, Self.searchID]
+        [.toggleSidebar, .sidebarTrackingSeparator, .flexibleSpace, Self.modes, Self.panes, Self.resetID, Self.savedID, Self.folder, Self.shareID, Self.searchID]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
 
@@ -277,6 +322,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSToo
             s.selectedSegment = WindowLayout.allCases.firstIndex(of: layout) ?? 1
             layoutControl = s
             i.view = s; i.label = "Layout"
+            return i
+        case Self.resetID:
+            let i = NSToolbarItem(itemIdentifier: id)
+            i.image = image("arrow.counterclockwise", "Reset view")
+            i.label = "Reset View"; i.toolTip = "Reset the view: two lists side by side. Your folders stay open."
+            i.isBordered = true
+            i.target = self; i.action = #selector(resetView(_:))
             return i
         case Self.savedID:
             let i = NSMenuToolbarItem(itemIdentifier: id)

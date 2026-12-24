@@ -79,12 +79,69 @@ check(end.landed[0].replacedInBin.flatMap(text) == dstText && end.landed[0].orig
 let src2 = f("A/s.txt"), dst2 = f("D/s.txt"), old2 = text(dst2)
 let lost = CopyFinish.apply([CopyItem(source: src2.path, finalName: "s.txt", workingName: "s 2.txt")], in: D, move: true, exists: there, trash: toBin)
 check(lost.error != nil && lost.done == 0 && text(dst2) == old2 && there(src2), "if the copy has vanished, nothing is lost")
+// Simulate a drive disappearing between checking the staged and final paths.
+do {
+    var probes = 0, attemptedTrash = false
+    let missing = CopyFinish.apply([CopyItem(source: src2.path, finalName: "s.txt", workingName: "s.txt")],
+        in: D, move: true, exists: { url in
+            if url.path == dst2.path {
+                probes += 1
+                if probes == 2 { return false }
+            }
+            return there(url)
+        }, trash: { _ in attemptedTrash = true; throw CocoaError(.fileWriteUnknown) })
+    check(probes == 2 && missing.error != nil && !missing.settled && missing.done == 0,
+          "a destination lost at the final check stays in the recovery record")
+    check(missing.landed.isEmpty && !attemptedTrash && there(src2),
+          "a vanished result creates no Undo entry and leaves the source alone")
+}
 struct Nope: Error {}
 let locked = CopyFinish.apply([CopyItem(source: src2.path, finalName: "s.txt", workingName: "s.txt")], in: D, move: true, exists: there, trash: { _ in throw Nope() })
 check(locked.error != nil && locked.done == 1 && locked.landed.count == 1 && there(src2), "original that can't be binned stays put")
+check(locked.settled && lost.settled, "those leave everything where it was, so they can be continued")
+// The checked copy disappears just as the older version is binned: the older one goes back.
+let D3 = root.appendingPathComponent("D3"); try! fm.createDirectory(at: D3, withIntermediateDirectories: true)
+func put3(_ name: String, _ s: String) { try! Data(s.utf8).write(to: D3.appendingPathComponent(name)) }
+let swap = [CopyItem(source: src2.path, finalName: "x.txt", workingName: "x 2.txt")]
+put3("x.txt", "older"); put3("x 2.txt", "newer")
+let undone = CopyFinish.apply(swap, in: D3, move: false, exists: there) { let t = try toBin($0); try fm.removeItem(at: D3.appendingPathComponent("x 2.txt")); return t }
+check(undone.error != nil && undone.settled && text(D3.appendingPathComponent("x.txt")) == "older", "a failed replacement puts the older version back, and can be continued")
+// Something else takes the name in that moment: the older one can't go back.
+put3("x 2.txt", "newer")
+let stuck = CopyFinish.apply(swap, in: D3, move: false, exists: there) { let t = try toBin($0); put3("x.txt", "someone else's"); return t }
+check(stuck.error != nil && !stuck.settled && text(D3.appendingPathComponent("x.txt")) == "someone else's" && text(D3.appendingPathComponent("x 2.txt")) == "newer",
+      "if the older version can't go back, nothing is replaced and it has to be looked at")
 let rec = [CopyRecord(number: 1, items: items, destination: D.path, isMove: true, saveChecksums: false, hadStarted: true, startedAt: Date(timeIntervalSince1970: 5))]
 CopyRecord.save(rec, to: root.appendingPathComponent("S/u.json"))
 check(CopyRecord.load(root.appendingPathComponent("S/u.json")) == rec, "unfinished copies are remembered")
+check(rec[0].canReplay, "older valid records remain readable")
+var checkpoint = rec[0]
+checkpoint.runs = [UUID()]
+checkpoint.volumes = [D.path: UUID().uuidString]
+checkpoint.finalizing = true
+let checkpointURL = root.appendingPathComponent("S/checkpoint.json")
+check(CopyRecord.save([checkpoint], to: checkpointURL), "save the checkpoint before moving originals")
+let restored = CopyRecord.load(checkpointURL)
+check(restored == [checkpoint] && restored.first?.canReplay == false, "interrupted replacement requires inspection")
+checkpoint.finishCheckpoint(settled: false)
+check(!checkpoint.canReplay, "an uncertain last step still needs inspection")
+checkpoint.finishCheckpoint(settled: true)
+check(checkpoint.canReplay && checkpoint.finalizing == nil, "a certain one can be continued")
+func plan(_ item: CopyItem, moving: Bool) -> CopyRecord {
+    CopyRecord(number: 2, items: [item], destination: D.path, isMove: moving, saveChecksums: false, hadStarted: true, startedAt: Date())
+}
+let plainItem = CopyItem(source: src.path, finalName: "r.txt", workingName: "r.txt")
+check(plan(plainItem, moving: true).mustKeepOriginals(hasWriteWarning: true), "unconfirmed writing stops a move from binning originals")
+check(plan(items[0], moving: false).mustKeepOriginals(hasWriteWarning: true), "unconfirmed writing stops a replacement")
+check(!plan(plainItem, moving: false).mustKeepOriginals(hasWriteWarning: true), "a plain copy can finish with a warning")
+check(!plan(items[0], moving: true).mustKeepOriginals(hasWriteWarning: false), "confirmed writing lets the last step run")
+var invalidPlan = rec[0]
+invalidPlan.items = [CopyItem(source: src.path, finalName: "../outside", workingName: "temporary")]
+check(!invalidPlan.canReplay, "a target outside the folder is refused")
+invalidPlan.items = [CopyItem(source: src.path, finalName: "Song", workingName: "Song"),
+                     CopyItem(source: src2.path, finalName: "song", workingName: "spare")]
+check(!invalidPlan.canReplay, "colliding targets are refused")
+check(isInside("/Music/Album", "/Music") && !isInside("/Music2", "/Music"), "undo distinguishes similarly named folders")
 try? fm.removeItem(at: root)
 
 // Name Fixer

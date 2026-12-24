@@ -11,7 +11,7 @@ cleanup() {
         hdiutil detach -quiet -force "$WORK/$name" 2>/dev/null || true
     done
     # Stop here rather than delete through a disk image that is still attached.
-    if mount | grep -qF "$WORK/"; then
+    if mount | grep -F "$WORK/" >/dev/null; then
         echo "Could not detach a test disk image. Left in place: $WORK"
         return
     fi

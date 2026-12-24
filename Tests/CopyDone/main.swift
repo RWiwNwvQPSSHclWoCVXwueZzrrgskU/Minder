@@ -41,12 +41,25 @@ func isLocked(_ url: URL) -> Bool {
     (try? fm.attributesOfItem(atPath: url.path))?[.immutable] as? Bool == true
 }
 
+/// How Copy Done 1.3.4 and earlier named the temporary file for each file.
+func oldPartialName(_ name: String) -> String {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in name.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+    return ".copydone-\(String(hash, radix: 16)).partial"
+}
+
 let args = CommandLine.arguments
 // The tests start this program again in this mode, to be killed mid-copy.
-if args.count == 4 && args[1] == "--crash" {
-    _ = CopyEngine().run(sources: [URL(fileURLWithPath: args[2])],
-                         destination: URL(fileURLWithPath: args[3]), resume: false) { step in
-        if step.phase == "Copying" && step.currentName == "big.bin" { kill(getpid(), SIGKILL) }
+if args.count == 5 && args[1] == "--crash" {
+    let engine = CopyEngine(runID: UUID(uuidString: args[4])!)
+    // Copying within one APFS drive shares the data, so there is no writing to interrupt.
+    let shares = args[3].contains("/same/")
+    var current = ""
+    engine.afterWriting = { if current == "big.bin" { kill(getpid(), SIGKILL) } }    // after its first 4 MB
+    _ = engine.run(sources: [URL(fileURLWithPath: args[2])],
+                   destination: URL(fileURLWithPath: args[3]), resume: false) { step in
+        current = step.phase == "Copying" ? step.currentName : ""
+        if shares && current == "big.bin" { kill(getpid(), SIGKILL) }
     }
     exit(0)
 }
@@ -79,6 +92,9 @@ let remembered = UnfinishedCopy(number: 2, sources: [source.path], destination: 
                                 hadStarted: true, startedAt: old)
 store.save([remembered])
 check(store.load() == [remembered], "an unfinished copy is remembered")
+let olderList = Data(#"[{"number":3,"sources":["/a"],"destination":"/b","hadStarted":true,"startedAt":0}]"#.utf8)
+try olderList.write(to: store.file)
+check(store.load().first?.number == 3, "a copy remembered by an older version is still read")
 store.save([])
 check(store.load().isEmpty, "a finished one is forgotten")
 
@@ -131,12 +147,26 @@ for path in args.dropFirst(2) {
     try fm.createDirectory(at: crash, withIntermediateDirectories: false)
     let child = Process()
     child.executableURL = URL(fileURLWithPath: args[0])
-    child.arguments = ["--crash", source.path, crash.path]
+    let crashedRun = UUID()
+    child.arguments = ["--crash", source.path, crash.path, crashedRun.uuidString]
     try child.run()
     child.waitUntilExit()
     check(child.terminationReason == .uncaughtSignal, "a copy is killed partway through")
-    r = run(source, crash, resume: true)
     let rescued = crash.appendingPathComponent("Original")
+    let leftover = rescued.appendingPathComponent(".copydone-\(crashedRun.uuidString).partial")
+    // A file that looks like a temporary one, but isn't from the run being continued.
+    let lookalike = rescued.appendingPathComponent(".copydone-\(UUID().uuidString).partial")
+    if destination.lastPathComponent != "same" {
+        let size = (try? fm.attributesOfItem(atPath: leftover.path))?[.size] as? Int ?? 0
+        check(size > 0 && size < 30_000_001, "a big file is left partly written", "\(size) bytes")
+        check(!fm.fileExists(atPath: rescued.appendingPathComponent("big.bin").path),
+              "a partly written file doesn't have its real name")
+    }
+    try Data("mine".utf8).write(to: lookalike)
+    r = CopyEngine(earlierRuns: [crashedRun]).run(sources: [source], destination: crash, resume: true) { _ in }
+    check((try? String(contentsOf: lookalike, encoding: .utf8)) == "mine",
+          "a file that only looks like a temporary one is never deleted")
+    try? fm.removeItem(at: lookalike)
     check(r.succeeded && r.filesAlreadyThere > 0 && r.filesCopied > 0
             && r.filesAlreadyThere + r.filesCopied == 7 && same(source, rescued),
           "carrying on after a crash finishes it", describe(r))
@@ -168,6 +198,7 @@ for path in args.dropFirst(2) {
     r = run(source, sums, resume: true)
     check(r.checksumFiles.isEmpty, "no checksums are saved with the option off", describe(r))
 
+    do {
     // Minder: copying under another name
     let renamed = destination.appendingPathComponent("Original 2")
     r = CopyEngine().run(sources: [source], destination: destination, resume: false,
@@ -181,10 +212,14 @@ for path in args.dropFirst(2) {
     let tree = destination.appendingPathComponent("Tree")
     try fm.createDirectory(at: tree.appendingPathComponent("a/b"), withIntermediateDirectories: true)
     let note = source.appendingPathComponent("note.txt"), deep = source.appendingPathComponent("Folder é")
-    r = CopyEngine().run(sources: [note, deep], destination: tree, resume: false,
+    r = CopyEngine().run(sources: [note, deep], destination: tree, resume: false, saveChecksums: true,
                          newNames: [note.path: "a/b/note 2.txt", deep.path: "a/Folder é"]) { _ in }
     check(r.succeeded && same(note, tree.appendingPathComponent("a/b/note 2.txt")) && same(deep, tree.appendingPathComponent("a/Folder é")),
           "a sync reaches into folders below", describe(r))
+
+    let nestedList = tree.appendingPathComponent("note 2.txt checksums.sha256")
+    let nestedCheck = ChecksumChecker().run(checksums: nestedList) { _ in }
+    check(nestedCheck.succeeded && nestedCheck.filesOK == 1, "nested sync checksums resolve from the job root")
 
     r = CopyEngine().run(sources: [source], destination: sums, resume: false, saveChecksums: true,
                          newNames: [source.path: "Spare"], checksumNames: [source.path: "Final"]) { _ in }
@@ -203,6 +238,126 @@ for path in args.dropFirst(2) {
     check(none.cancelled && none.saved.isEmpty, "stopping saves nothing")
     check(!ChecksumMaker().run(names: ["Gone"], in: sums, onProgress: { _ in }).problems.isEmpty, "a missing copy is reported")
 
+    }
+    // The old fixed temporary name for note.txt, used by a file of your own.
+    let sameName = destination.appendingPathComponent("Same name")
+    try fm.createDirectory(at: sameName.appendingPathComponent("Original"), withIntermediateDirectories: true)
+    let mine = sameName.appendingPathComponent("Original/\(oldPartialName("note.txt"))")
+    try Data("mine".utf8).write(to: mine)
+    r = CopyEngine().run(sources: [source.appendingPathComponent("note.txt")],
+                         destination: sameName.appendingPathComponent("Original"), resume: false) { _ in }
+    check(r.succeeded && (try? String(contentsOf: mine, encoding: .utf8)) == "mine",
+          "your file with an old temporary name is left alone", describe(r))
+
+    for oneStep in [true, false] {
+        let how = oneStep ? "in one step" : "in two steps"
+        let from = sameName.appendingPathComponent("from"), to = sameName.appendingPathComponent("to")
+        try Data("new".utf8).write(to: from)
+        try Data("old".utf8).write(to: to)
+        var refused = false
+        do { try moveWithoutReplacing(from.path, to.path, oneStep: oneStep) } catch { refused = true }
+        check(refused && (try? String(contentsOf: to, encoding: .utf8)) == "old"
+                && (try? String(contentsOf: from, encoding: .utf8)) == "new",
+              "renaming \(how) never replaces a file")
+        try fm.removeItem(at: to)
+        try moveWithoutReplacing(from.path, to.path, oneStep: oneStep)
+        check((try? String(contentsOf: to, encoding: .utf8)) == "new" && !fm.fileExists(atPath: from.path),
+              "renaming \(how) works when the name is free")
+        refused = false
+        do { try moveWithoutReplacing(from.path, from.path + "2", oneStep: oneStep) } catch { refused = true }
+        check(refused && !fm.fileExists(atPath: from.path + "2"), "a rename \(how) that fails leaves nothing behind")
+        try fm.removeItem(at: to)
+    }
+
+    // Names starting with "._": your own files are copied, and only macOS's are left out.
+    let dots = destination.appendingPathComponent("Dots")
+    try fm.createDirectory(at: dots, withIntermediateDirectories: false)
+    try Data("song".utf8).write(to: dots.appendingPathComponent("song.txt"))
+    try Data("a real file".utf8).write(to: dots.appendingPathComponent("._song.txt"))
+    try Data("other".utf8).write(to: dots.appendingPathComponent("other.txt"))
+    let made = Data([0, 5, 0x16, 7, 0, 2, 0, 0] + [UInt8](repeating: 0, count: 18))
+    try made.write(to: dots.appendingPathComponent("._other.txt"))
+    let dotsCopy = scratch.appendingPathComponent("Dots from \(destination.lastPathComponent)")
+    try fm.createDirectory(at: dotsCopy, withIntermediateDirectories: false)
+    r = run(dots, dotsCopy)
+    check((try? String(contentsOf: dotsCopy.appendingPathComponent("Dots/._song.txt"), encoding: .utf8)) == "a real file"
+            && r.filesCopied == (isExFAT ? 3 : 4) && r.original == r.copy,
+          "a real file called ._ and a name is copied", "copied \(r.filesCopied), " + describe(r))
+
+    // The same, going onto this drive. exFAT makes its own companion files.
+    let tagged = scratch.appendingPathComponent("Tagged for \(destination.lastPathComponent)")
+    try fm.createDirectory(at: tagged, withIntermediateDirectories: false)
+    try Data("other".utf8).write(to: tagged.appendingPathComponent("other.txt"))
+    try made.write(to: tagged.appendingPathComponent("._other.txt"))
+    try Data("alone".utf8).write(to: tagged.appendingPathComponent("._alone.txt"))
+    r = run(tagged, destination)
+    check(r.succeeded && r.filesCopied == (isExFAT ? 2 : 3) && r.original == r.copy
+            && r.notes.contains { $0.contains("left out") } == isExFAT,
+          "macOS's own ._ files are copied, or it says they were left out", "copied \(r.filesCopied), " + describe(r))
+
+    // Another drive with the same name
+    let twin = destination.appendingPathComponent("Twin")
+    try fm.createDirectory(at: twin, withIntermediateDirectories: false)
+    let note = source.appendingPathComponent("note.txt")
+    if CopyEngine.volumeID(of: twin) != nil {
+        for wrong in [twin, note] {
+            r = CopyEngine(volumes: [wrong.path: "another drive"])
+                .run(sources: [note], destination: twin, resume: true) { _ in }
+            check(!r.started && !r.alreadyThere && r.problems.count == 1 && r.problems[0].contains("different drive")
+                    && names(twin).isEmpty, "a different drive with the same name is refused", describe(r))
+        }
+    } else {
+        print("  note  this drive has no ID of its own")
+    }
+    r = CopyEngine(volumes: CopyEngine.volumeIDs(of: [note, twin])).run(sources: [note], destination: twin, resume: true) { _ in }
+    check(r.succeeded && r.filesCopied == 1 && r.warnings.isEmpty, "the same drive is recognised", describe(r))
+
+    // Checksum lists
+    var text = try String(contentsOf: list, encoding: .utf8)
+    let damaged = sums.appendingPathComponent("damaged.sha256")
+    let stopped = ChecksumChecker()
+    stopped.cancel()
+    later = stopped.run(checksums: list) { _ in }
+    check(later.cancelled && later.filesOK == 0, "a check can be cancelled before it has begun", "\(later)")
+    text = text.split(separator: "\n").filter { $0.hasSuffix("/empty") || $0.hasSuffix("/big.bin") }.joined(separator: "\n")
+    try Data(text.utf8).write(to: damaged)
+    later = ChecksumChecker().run(checksums: damaged) { _ in }
+    check(later.succeeded && later.filesOK == 2, "a shorter list still passes", "\(later)")
+    try Data((text + "\n12zz  Original/note.txt\n").utf8).write(to: damaged)
+    later = ChecksumChecker().run(checksums: damaged) { _ in }
+    check(!later.succeeded && later.filesOK == 2 && later.skippedLines == 1,
+          "a list with a damaged line doesn't pass", "\(later)")
+    try Data(("\u{FEFF}" + text.replacingOccurrences(of: "\n", with: "\r\n") + "\r\n\r\n").utf8).write(to: damaged)
+    later = ChecksumChecker().run(checksums: damaged) { _ in }
+    check(later.succeeded && later.filesOK == 2, "a list with Windows line endings is read", "\(later)")
+    let odd = destination.appendingPathComponent("Odd")
+    try fm.createDirectory(at: odd, withIntermediateDirectories: false)
+    let oddSource = scratch.appendingPathComponent("Odd names for \(destination.lastPathComponent)")
+    try fm.createDirectory(at: oddSource, withIntermediateDirectories: false)
+    try Data("1".utf8).write(to: oddSource.appendingPathComponent("line\u{2028}separator.txt"))
+    r = CopyEngine().run(sources: [oddSource],
+                         destination: odd, resume: false, saveChecksums: true) { _ in }
+    var oddOK = 0
+    for name in r.checksumFiles {
+        let result = ChecksumChecker().run(checksums: odd.appendingPathComponent(name)) { _ in }
+        oddOK += result.succeeded ? result.filesOK : -100
+    }
+    check(oddOK == 1, "names with unusual characters can be checked later", "\(oddOK) " + describe(r))
+    if !isExFAT {       // exFAT has no backslashes in names
+        let awkward = scratch.appendingPathComponent("Awkward for \(destination.lastPathComponent)")
+        try fm.createDirectory(at: awkward, withIntermediateDirectories: false)
+        try Data("1".utf8).write(to: awkward.appendingPathComponent("back\\slash.txt"))
+        r = CopyEngine().run(sources: [awkward], destination: odd, resume: false, saveChecksums: true) { _ in }
+        check(r.succeeded && r.checksumFiles.isEmpty && r.notes.contains { $0.contains("No checksums were saved") },
+              "it says so when no checksums could be saved", describe(r))
+    }
+    let late = destination.appendingPathComponent("Late")
+    try fm.createDirectory(at: late, withIntermediateDirectories: false)
+    let engine = CopyEngine()
+    r = engine.run(sources: [source.appendingPathComponent("note.txt")], destination: late, resume: false,
+                   saveChecksums: true) { if $0.phase == "Saving checksums" { engine.cancel() } }
+    check(r.cancelled && r.checksumFiles.isEmpty, "cancelling works while checksums are being saved", describe(r))
+
     r = run(source, source.appendingPathComponent("Folder é"))
     check(!r.started && !r.alreadyThere, "copying a folder into itself is refused", describe(r))
 
@@ -215,6 +370,24 @@ for path in args.dropFirst(2) {
         r = run(huge, destination)
         check(!r.started && !r.cancelled && !names(destination).contains("huge.bin"),
               "a copy that won't fit is refused", describe(r))
+
+        // Already there and the same size, but different, with no room for a second one.
+        let full = destination.appendingPathComponent("Full")
+        try fm.createDirectory(at: full, withIntermediateDirectories: false)
+        let free = (try? fm.attributesOfFileSystem(forPath: full.path))?[.systemFreeSize] as? Int ?? 0
+        let size = free / 10 * 6
+        let wide = scratch.appendingPathComponent("wide.bin"), there = full.appendingPathComponent("wide.bin")
+        try Data(repeating: 1, count: size).write(to: wide)
+        try Data(repeating: 2, count: size).write(to: there)
+        r = run(wide, full, resume: true)
+        check(r.problems.contains { $0.contains("Not enough free space") } && r.filesCopied == 0
+                && names(full).filter { !$0.hasPrefix("._") } == ["wide.bin"]
+                && (try? Data(contentsOf: there))?.first == 2,
+              "a different file of the same size is left alone if there's no room for both", describe(r))
+        try Data(repeating: 1, count: size).write(to: there)
+        r = run(wide, full, resume: true)
+        check(r.succeeded && r.filesAlreadyThere == 1, "a matching one needs no extra room", describe(r))
+        try fm.removeItem(at: wide)
     }
 }
 

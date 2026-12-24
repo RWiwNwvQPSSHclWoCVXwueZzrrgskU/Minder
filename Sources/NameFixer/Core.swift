@@ -1,5 +1,6 @@
 // Core.swift: scanning, name rules and renaming. No user interface in here.
-// Scanning only reads folder listings. The ONLY function that changes the disk is `renameItem`.
+// Scanning only reads folder listings. The ONLY functions that change the disk are `renameItem`
+// and the `renameInTwoSteps` it uses on some drives.
 import Foundation
 #if canImport(Darwin)
 import Darwin
@@ -306,7 +307,7 @@ func problem(with newName: String, for item: Item, options: Options = Options(),
     }
     guard let siblings = listFolder(item.parent) else { return "The folder cannot be read. Is the drive connected?" }
     let current = Array(item.name.utf8)
-    guard siblings.contains(where: { Array($0.name.utf8) == current }) else { return "This item has moved or been renamed. Scan again." }
+    guard siblings.contains(where: { Array($0.name.utf8) == current && ($0.kind == .folder) == item.isFolder }) else { return "This item has moved or been renamed. Scan again." }
     let key = Rules.key(newName)
     if let other = siblings.first(where: { Rules.key($0.name) == key && Array($0.name.utf8) != current }) {
         return "\u{201C}\(other.name)\u{201D} is already in this folder."
@@ -320,11 +321,43 @@ func renameItem(parent: String, from: String, to: String) throws {
     guard !to.isEmpty, !to.contains("/"), to != ".", to != ".." else { throw RenameError(message: "That name cannot be used.") }
     #if canImport(Darwin)
     if renamex_np(old, new, UInt32(RENAME_EXCL)) == 0 { return }
-    guard errno == ENOTSUP || errno == EINVAL else { throw RenameError(message: errnoText()) }
+    guard errno == ENOTSUP || errno == EINVAL || errno == ENOSYS else { throw RenameError(message: errnoText()) }
     #endif
-    // Fallback for drives without the "never replace" rename.
-    if kindOnDisk(new) != nil { throw RenameError(message: "Something with that name already exists.") }
-    guard rename(old, new) == 0 else { throw RenameError(message: errnoText()) }
+    try renameInTwoSteps(old, new)
+}
+
+/// For drives without the "never replace" rename.
+func renameInTwoSteps(_ old: String, _ new: String) throws {
+    let exists = RenameError(message: "Something with that name already exists.")
+    guard let kind = kindOnDisk(old) else { throw RenameError(message: errnoText()) }
+    if kindOnDisk(new) != nil { throw exists }
+    if kind == .folder {
+        // Renaming a folder can never replace a file, or a folder with anything in it.
+        guard rename(old, new) == 0 else { throw RenameError(message: errnoText()) }
+        return
+    }
+    // Take the name first with an empty file. That fails if anything has the name
+    // already, even if another app made it a moment ago.
+    let claim = open(new, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard claim >= 0 else { throw errno == EEXIST ? exists : RenameError(message: errnoText()) }
+    close(claim)
+    guard isEmptyFile(new) else { throw exists }       // something has used it since, so leave it alone
+    if rename(old, new) != 0 {
+        let why = errnoText()
+        if isEmptyFile(new) { unlink(new) }            // only the empty one made above
+        throw RenameError(message: why)
+    }
+}
+
+private func isEmptyFile(_ path: String) -> Bool {
+    var st = stat()
+    return lstat(path, &st) == 0 && st.st_mode & S_IFMT == S_IFREG && st.st_size == 0
+}
+
+/// True when `path` is the folder `root` or anywhere inside it.
+func isInside(_ path: String, _ root: String) -> Bool {
+    let base = root.hasSuffix("/") ? root : root + "/"
+    return (path + "/").hasPrefix(base)
 }
 
 /// After a folder is renamed, updates the location of items inside it.

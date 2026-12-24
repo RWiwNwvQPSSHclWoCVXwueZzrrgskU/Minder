@@ -20,6 +20,9 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
     var layout = WindowLayout.panes
     let tabs = TabStrip.make()
     private var tabsHeight: NSLayoutConstraint!
+    /// Closes one of the two tabs (0 or 1) and keeps the other.
+    var closeTab: ((Int) -> Void)?
+    private var tabClosers: [NSButton] = []
     private var otherWord: String { layout == .tabs ? "Other Tab" : "Other Pane" }
     var openTab: ((URL) -> Void)?
 
@@ -34,6 +37,7 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
     private var loadID = 0
     private var search: SearchJob?
     private var pendingSelect: [URL] = [], pendingRename: URL?
+    private var isLoading = false
     let clickMenu = NSMenu()
 
     private let strip = NSView(), titleLabel = NSTextField(labelWithString: ""), header = NSStackView()
@@ -85,10 +89,26 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         message.isHidden = true; accessButton.isHidden = true
         accessButton.target = self; accessButton.action = #selector(openPrivacy(_:))
 
-        let root = NSView()
+        // A click anywhere on this side makes it the active one, even on a big picture.
+        let root = ClickNoticingView()
+        root.clicked = { [weak self] in
+            guard let self else { return }
+            let already = (self.view.window?.firstResponder as? NSView)?.isDescendant(of: self.view) == true
+            self.becameActive()
+            if !already { self.focus() }
+        }
         tabs.isHidden = true
+        tabClosers = (0..<2).map { i in
+            let b = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab") ?? NSImage(),
+                             target: self, action: #selector(closeTabClicked(_:)))
+            b.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+            b.isBordered = false; b.tag = i; b.isHidden = true
+            b.toolTip = "Close this tab and keep the other folder"
+            return b
+        }
         tabsHeight = tabs.heightAnchor.constraint(equalToConstant: 0)
-        for v in [strip, tabs, header, body, pathBar, status, message, accessButton] as [NSView] {
+        let parts: [NSView] = [strip, tabs, header, body, pathBar, status, message, accessButton]
+        for v in parts + (tabClosers as [NSView]) {
             v.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(v)
         }
         let top = root.safeAreaLayoutGuide.topAnchor
@@ -97,6 +117,11 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
             strip.leadingAnchor.constraint(equalTo: root.leadingAnchor), strip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             tabs.topAnchor.constraint(equalTo: strip.bottomAnchor, constant: 4), tabsHeight,
             tabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10), tabs.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            tabClosers[0].leadingAnchor.constraint(equalTo: tabs.leadingAnchor, constant: 6),
+            tabClosers[1].leadingAnchor.constraint(equalTo: tabs.centerXAnchor, constant: 6),
+            tabClosers[0].centerYAnchor.constraint(equalTo: tabs.centerYAnchor), tabClosers[1].centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+            tabClosers[0].widthAnchor.constraint(equalToConstant: 20), tabClosers[1].widthAnchor.constraint(equalToConstant: 20),
+            tabClosers[0].heightAnchor.constraint(equalToConstant: 20), tabClosers[1].heightAnchor.constraint(equalToConstant: 20),
             header.topAnchor.constraint(equalTo: tabs.bottomAnchor),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor), header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             body.topAnchor.constraint(equalTo: header.bottomAnchor),
@@ -112,6 +137,11 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
             accessButton.topAnchor.constraint(equalTo: message.bottomAnchor, constant: 10), accessButton.centerXAnchor.constraint(equalTo: body.centerXAnchor),
             root.widthAnchor.constraint(greaterThanOrEqualToConstant: 260)
         ])
+        // Nothing here should pull the side narrower to fit what it says.
+        for v in [tabs, header, titleLabel, pathBar, status, message] as [NSView] {
+            v.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        }
+        header.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         view = root
     }
 
@@ -146,14 +176,22 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         layout = new
         tabs.isHidden = new != .tabs
         tabsHeight.constant = new == .tabs ? 26 : 0
+        for b in tabClosers { b.isHidden = new != .tabs }
     }
+    func showTabs(_ titles: [String], selected: Int) {
+        tabs.show(titles, selected: selected)
+        for b in tabClosers { b.contentTintColor = b.tag == selected ? .alternateSelectedControlTextColor : .secondaryLabelColor }
+    }
+    @objc private func closeTabClicked(_ sender: NSButton) { closeTab?(sender.tag) }
     func setActive(_ active: Bool, showStrip: Bool) {
         strip.layer?.backgroundColor = active && showStrip ? NSColor.controlAccentColor.cgColor : NSColor.clear.cgColor
         titleLabel.textColor = active || !showStrip ? .labelColor : .secondaryLabelColor
     }
     func focus() { view.window?.makeFirstResponder(fileView.focusView) }
     func tearDown() {
-        search?.cancel(); watcher?.stop(); fileView?.closeView()
+        loadID &+= 1
+        endSearch()
+        watcher?.stop(); fileView?.closeView()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -171,7 +209,24 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
     }
 
     private func load(keepState: Bool) {
-        loadID += 1
+        loadID &+= 1
+        if !keepState {
+            // History has already changed. Do not let the previous rows receive commands.
+            watcher.stop()
+            items = []
+            fileView.show([], keepState: false)
+            message.isHidden = true
+            accessButton.isHidden = true
+            updateChrome()
+            isLoading = true
+            // Most folders open at once, so only say it's loading if it takes a moment.
+            let id = loadID
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, self.loadID == id, self.isLoading else { return }
+                self.message.stringValue = "Loading…"
+                self.message.isHidden = false
+            }
+        }
         let id = loadID, folder = location, hidden = Prefs.showHidden
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result { try FileItem.list(folder, showHidden: hidden) }
@@ -189,6 +244,7 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
     }
     private func finishLoad(_ result: Result<[FileItem], Error>, keepState: Bool) {
         var note = "", denied = false
+        isLoading = false
         switch result {
         case .success(let list):
             items = list
@@ -214,11 +270,15 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
 
     private func updateChrome() {
         titleLabel.stringValue = isSearching ? "Searching “\(Places.displayName(location))”" : Places.displayName(location)
-        pathBar.url = selection.count == 1 ? selection[0].url : location
+        let selection = self.selection
+        pathBar.url = selection.count == 1 ? (selection.first?.url ?? location) : location
         let n = items.count, s = selection.count
         var text = s > 0 ? "\(s) of \(n) selected" : "\(n) item\(n == 1 ? "" : "s")"
         if s > 0 {
-            let bytes = selection.compactMap(\.size).reduce(0, +)
+            let bytes = selection.compactMap(\.size).reduce(Int64(0)) { sum, next in
+                let (value, overflow) = sum.addingReportingOverflow(next)
+                return overflow ? Int64.max : value
+            }
             if bytes > 0 { text += ", " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
         }
         if let free = try? location.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity {
@@ -443,6 +503,16 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         present(keepState: false)
         focus()
     }
+    /// Back to a plain list, sorted by name. The folder stays as it is.
+    func resetView() {
+        let keep = selection.map(\.url)
+        mode = .list; sortKey = .name; ascending = true
+        Prefs.set(mode.rawValue, "\(slot).mode")
+        Prefs.set(sortKey.rawValue, "\(slot).sort"); Prefs.set("yes", "\(slot).ascending")
+        installView()
+        pendingSelect = keep
+        present(keepState: false)
+    }
     @objc func viewAsList(_ sender: Any?) { setMode(.list) }
     @objc func viewAsIcons(_ sender: Any?) { setMode(.icons) }
     @objc func viewAsColumns(_ sender: Any?) { setMode(.columns) }
@@ -598,4 +668,18 @@ final class SearchJob: @unchecked Sendable {
             DispatchQueue.main.async { self.isRunning = false; report(rest, true) }
         }
     }
+}
+
+/// Notices clicks on anything inside it, without getting in their way.
+final class ClickNoticingView: NSView {
+    var clicked: (() -> Void)?
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit != nil, let event = NSApp.currentEvent, event.type == .leftMouseDown, event.window === window, event.eventNumber != lastClick {
+            lastClick = event.eventNumber
+            DispatchQueue.main.async { [weak self] in self?.clicked?() }     // after the click has done its own work
+        }
+        return hit
+    }
+    private var lastClick = -1
 }

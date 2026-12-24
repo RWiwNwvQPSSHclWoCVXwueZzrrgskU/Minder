@@ -18,6 +18,7 @@ struct CopyReport {
     var copy: Tally?
     var checksumFiles: [String] = []   // names of checksum files saved beside the copy
     var problems: [String] = []
+    var warnings: [String] = []   // every file matched, but there is something you should do
     var notes: [String] = []      // worth knowing, but nothing went wrong
     var alreadyThere = false      // refused only because the items exist
     var cancelled = false
@@ -58,9 +59,9 @@ final class SpaceLedger: @unchecked Sendable {
         // The second figure includes space macOS can clear by itself, but some
         // drives report it as zero.
         let free = max(Int64(basic), values.volumeAvailableCapacityForImportantUsage ?? 0)
-        let promised = reservations.values
-            .filter { $0.volume.isEqual(volume) }
-            .reduce(Int64(0)) { $0 + $1.bytes }
+        let promised = reservations
+            .filter { $0.key != id && $0.value.volume.isEqual(volume) }
+            .reduce(Int64(0)) { $0 + $1.value.bytes }
 
         if bytes > free - promised {
             var message = "Not enough free space. This copy needs about \(text(bytes)), but the destination has \(text(free)) free"
@@ -71,6 +72,15 @@ final class SpaceLedger: @unchecked Sendable {
         }
         reservations[id] = Reservation(volume: volume, bytes: bytes)
         return nil
+    }
+
+    /// Adds to what a running copy still needs, if there is room. Otherwise says why not.
+    func reserveMore(_ bytes: Int64, on destination: URL, for id: UUID) -> String? {
+        lock.lock()
+        let already = reservations[id]?.bytes ?? 0
+        lock.unlock()
+        // Its own reservation is replaced only if the new one fits.
+        return reserve(already + bytes, on: destination, for: id)
     }
 
     func used(_ bytes: Int64, by id: UUID) {
@@ -105,7 +115,8 @@ struct CopyProgress {
 /// It never overwrites or deletes your files. Each file is written under a
 /// temporary hidden name and only gets its real name once it is complete, so a
 /// file with its proper name is always a whole one. The only files it removes
-/// are its own unfinished temporary ones.
+/// are its own unfinished temporary ones, which it knows by a name that is
+/// different for every run.
 ///
 /// Use one engine per copy. Only `cancel` may be called from another thread.
 final class CopyEngine: @unchecked Sendable {
@@ -141,7 +152,24 @@ final class CopyEngine: @unchecked Sendable {
     private static let chunk = 4 * 1024 * 1024
     private static let itemOverhead = 16_384.0   // stands for the time a tiny file takes
 
-    private let id = UUID()
+    /// Names this run's temporary files, so a later run can tell they are Copy Done's.
+    // A replacement is staged separately but its checksum must refer to the final path.
+    private var newNames: [String:String] = [:]
+    private var checksumNames: [String:String] = [:]
+    private func copyName(_ source: URL) -> String { newNames[source.path] ?? source.lastPathComponent }
+    let runID: UUID
+    /// The runs this one carries on from, whose leftovers it may remove.
+    private let earlierRuns: [UUID]
+    /// Which drive each item and the destination were on when this copy was first
+    /// set up, by path. Two drives can have the same name, and so the same path.
+    private let volumes: [String: String]
+    private var tidiedFolders = Set<String>()
+    private var notingCompanions = false
+    private var companionsLeftOut = 0
+    /// Called after each piece of a file is written. Used by the self-test.
+    var afterWriting: (() -> Void)?
+
+    private var id: UUID { runID }
     private let fm = FileManager.default
     private let lock = NSLock()
     private var cancelRequested = false
@@ -149,12 +177,6 @@ final class CopyEngine: @unchecked Sendable {
     // SHA-256 of each copy as read back from the drive, by its path.
     private var collectHashes = false
     private var hashes: [String: String] = [:]
-
-    // Minder addition: names to copy items under, by the original's path.
-    private var newNames: [String: String] = [:]
-    private func copyName(_ source: URL) -> String { newNames[source.path] ?? source.lastPathComponent }
-    // Names to use in checksum files, for items that will be renamed afterwards.
-    private var checksumNames: [String: String] = [:]
 
     private let bufferA = UnsafeMutableRawPointer.allocate(byteCount: CopyEngine.chunk, alignment: 16_384)
     private let bufferB = UnsafeMutableRawPointer.allocate(byteCount: CopyEngine.chunk, alignment: 16_384)
@@ -172,6 +194,31 @@ final class CopyEngine: @unchecked Sendable {
     private var itemLeft = 0.0
     private var samples: [Sample] = []
     private var lastSent = 0.0
+
+    init(runID: UUID = UUID(), earlierRuns: [UUID] = [], volumes: [String: String] = [:]) {
+        self.volumes = volumes
+        self.runID = runID
+        self.earlierRuns = earlierRuns
+    }
+
+    /// Tells drives with the same name apart. Nil if it isn't there, or doesn't say.
+    static func volumeID(of url: URL) -> String? {
+        // A new URL, because URLs remember old answers.
+        let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.volumeUUIDStringKey])
+        return values?.volumeUUIDString
+    }
+
+    static func volumeIDs(of urls: [URL]) -> [String: String] {
+        var found: [String: String] = [:]
+        for url in urls { found[url.path] = volumeID(of: url) }
+        return found
+    }
+
+    private func isOnAnotherDrive(_ url: URL) -> Bool {
+        guard let before = volumes[url.path] else { return false }
+        let current = CopyEngine.volumeID(of: url)
+        return before != current
+    }
 
     deinit {
         bufferA.deallocate()
@@ -195,14 +242,12 @@ final class CopyEngine: @unchecked Sendable {
     /// With `resume`, items already in the destination are compared with the
     /// originals. Matching files are left alone, missing ones are copied, and
     /// one that differs is renamed and kept beside the new copy.
-    ///
-    /// `newNames` gives an item a different name in the destination, by its original path.
     func run(sources: [URL], destination: URL, resume: Bool, saveChecksums: Bool = false,
-             newNames: [String: String] = [:], checksumNames: [String: String] = [:],
+             newNames: [String:String] = [:], checksumNames: [String:String] = [:],
              onProgress: @escaping (CopyProgress) -> Void) -> CopyReport {
-        notify = onProgress
         self.newNames = newNames
         self.checksumNames = checksumNames
+        notify = onProgress
         collectHashes = saveChecksums
         hashes = [:]
         defer {
@@ -236,12 +281,22 @@ final class CopyEngine: @unchecked Sendable {
         let volume = try? freshURL(destination).resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
         let ignoresCase = volume?.volumeSupportsCaseSensitiveNames != true
         var entries: [Entry] = []
+        let copyUsesCompanions = usesCompanions(destination)
         for source in sources {
+            // Two files can't both be kept as the companion of one, so on a
+            // drive that needs companions, leftover ones make way for its own.
+            let sourceUsesCompanions = usesCompanions(source)
+            notingCompanions = copyUsesCompanions && !sourceUsesCompanions
             try scan(source, destination.appendingPathComponent(copyName(source)),
                      sharesData: canShareData(from: source, to: destination),
                      ignoresCase: ignoresCase, resume: resume,
-                     skipCompanions: usesCompanions(source),
+                     skipCompanions: copyUsesCompanions || sourceUsesCompanions,
                      into: &entries, problems: &report.problems)
+        }
+
+        notingCompanions = false
+        if companionsLeftOut > 0 {
+            report.notes.append("\(companionsLeftOut) hidden file(s) that macOS made to hold tags and similar details, with names starting \"._\", were left out, because this drive makes its own.")
         }
 
         // 3. Stop now if it will not fit.
@@ -281,7 +336,7 @@ final class CopyEngine: @unchecked Sendable {
                         }
                         return false
                     case .link, .file:
-                        return try copyItem(entry, resume: resume,
+                        return try copyItem(entry, resume: resume, destination: destination,
                                             report: &report, detailFailures: &detailFailures)
                     }
                 }
@@ -318,8 +373,12 @@ final class CopyEngine: @unchecked Sendable {
 
         // 5. Folder dates, tags and permissions go on last, deepest first,
         //    because adding files to a folder changes its date.
+        //    A run that was cut off may not have got this far, so carrying on
+        //    from it does them all.
+        let carryingOn = resume && !earlierRuns.isEmpty
         for entry in folders.reversed() {
-            if !copyFolderDetails(entry, everything: changedFolders.contains(entry.target.path)) {
+            try stopIfCancelled()
+            if !copyFolderDetails(entry, everything: carryingOn || changedFolders.contains(entry.target.path)) {
                 detailFailures.append(entry.source.path)
             }
         }
@@ -329,7 +388,14 @@ final class CopyEngine: @unchecked Sendable {
 
         // 6. Make the drive finish writing, so the check reads what it stored.
         setPhase("Finishing writing")
-        _ = sync_volume_np(destination.path, Int32(SYNC_VOLUME_FULLSYNC) | Int32(SYNC_VOLUME_WAIT))
+        if let code = try finishWriting(to: destination) {
+            let reason = POSIXError(code).localizedDescription
+            if [.EIO, .ENOSPC, .EDQUOT, .ENXIO, .ENODEV, .EROFS].contains(code) {
+                report.problems.append("The drive could not finish writing: \(reason)")
+            } else {
+                report.warnings.append("The drive could not confirm that it had finished writing (\(reason)). Eject it before you unplug it, and use Copy What's Missing if you want to check it again.")
+            }
+        }
 
         // 7. Read both sides back and compare.
         setPhase("Checking")
@@ -358,20 +424,38 @@ final class CopyEngine: @unchecked Sendable {
 
         // 9. With the option on, save each file's checksum beside the copy.
         if collectHashes {
-            writeChecksums(sources: sources, destination: destination, entries: entries, report: &report)
+            try writeChecksums(sources: sources, destination: destination, entries: entries, report: &report)
         }
     }
 
+    /// Returns nil once the drive has stored everything, or what went wrong.
+    /// It can take a while and can't be interrupted, so it runs to one side and
+    /// Cancel doesn't have to wait for it.
+    private func finishWriting(to destination: URL) throws -> POSIXErrorCode? {
+        final class Outcome: @unchecked Sendable { var code: Int32 = 0 }
+        let outcome = Outcome()
+        let done = DispatchSemaphore(value: 0)
+        let path = destination.path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = sync_volume_np(path, Int32(SYNC_VOLUME_FULLSYNC) | Int32(SYNC_VOLUME_WAIT))
+            if result != 0 { outcome.code = result > 0 ? result : errno }
+            done.signal()
+        }
+        while done.wait(timeout: .now() + 0.1) == .timedOut { try stopIfCancelled() }
+        return outcome.code == 0 ? nil : POSIXErrorCode(rawValue: outcome.code) ?? .EIO
+    }
+
     private func writeChecksums(sources: [URL], destination: URL, entries: [Entry],
-                                report: inout CopyReport) {
+                                report: inout CopyReport) throws {
         setPhase("Saving checksums")
         for source in sources {
-            let top = destination.appendingPathComponent(copyName(source)).path
             let listedTop = checksumNames[source.path] ?? copyName(source)
+            let top = destination.appendingPathComponent(copyName(source)).path
             var lines: [String] = []
             var unchecked = 0, awkward = 0
             for entry in entries where entry.kind == .file
                 && (entry.target.path == top || entry.target.path.hasPrefix(top + "/")) {
+                try stopIfCancelled()
                 guard let hash = hashes[entry.target.path] else { unchecked += 1; continue }
                 let relative = listedTop + entry.target.path.dropFirst(top.count)
                 // The standard format has no simple way to write these names.
@@ -381,7 +465,13 @@ final class CopyEngine: @unchecked Sendable {
                 }
                 lines.append("\(hash)  \(relative)")
             }
-            guard !lines.isEmpty else { continue }
+            guard !lines.isEmpty else {
+                // Say so, or it would look as if they had been saved.
+                if awkward > 0 {
+                    report.notes.append("No checksums were saved for \"\(source.lastPathComponent)\": \(awkward) file(s) have a backslash or line break in the name.")
+                }
+                continue
+            }
             do {
                 let file = try ChecksumFile.save(lines.joined(separator: "\n") + "\n",
                                                  in: destination, for: listedTop)
@@ -448,10 +538,43 @@ final class CopyEngine: @unchecked Sendable {
     /// The details in companion files are copied along with the files they
     /// belong to, so the companions themselves are left out.
     private func names(in path: String, skipCompanions: Bool) throws -> [String] {
-        let all = try fm.contentsOfDirectory(atPath: path).sorted()
+        let all = try everyName(in: path).sorted()
         guard skipCompanions else { return all }
         let present = Set(all)
-        return all.filter { !($0.hasPrefix("._") && present.contains(String($0.dropFirst(2)))) }
+        let kept = all.filter {
+            !($0.hasPrefix("._") && present.contains(String($0.dropFirst(2))) && isCompanion(path + "/" + $0))
+        }
+        if notingCompanions { companionsLeftOut += all.count - kept.count }
+        return kept
+    }
+
+    /// Reads the folder directly. FileManager leaves out names starting with
+    /// "._" on every kind of drive, without saying so.
+    private func everyName(in path: String) throws -> [String] {
+        guard let folder = opendir(path) else { throw lastError() }
+        defer { closedir(folder) }
+        let start = MemoryLayout<dirent>.offset(of: \dirent.d_name)!
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let item = readdir(folder) else {
+                if errno != 0 { throw lastError() }
+                return names
+            }
+            let name = String(cString: (UnsafeRawPointer(item) + start).assumingMemoryBound(to: CChar.self))
+            if name != "." && name != ".." { names.append(name) }
+        }
+    }
+
+    /// Your own files can have names like that too. One that macOS made starts
+    /// with these eight bytes; anything else is copied and counted as usual.
+    private func isCompanion(_ path: String) -> Bool {
+        guard let details = info(path), details.st_mode & S_IFMT == S_IFREG else { return false }
+        let file = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        var start = [UInt8](repeating: 0, count: 8)
+        return read(file, &start, 8) == 8 && start == [0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00]
     }
 
     // MARK: - Before copying
@@ -467,6 +590,10 @@ final class CopyEngine: @unchecked Sendable {
             refuse("The destination folder is not available. Is the drive still connected?")
             return result
         }
+        if isOnAnotherDrive(destination) {
+            refuse("This is a different drive or its identity could not be confirmed. Connect the other drive and try again. To copy onto this one instead, dismiss this and start a new copy.")
+            return result
+        }
         var names = Set<String>()
         let destinationPath = destination.resolvingSymlinksInPath().path
 
@@ -477,6 +604,10 @@ final class CopyEngine: @unchecked Sendable {
 
             guard let original = info(source.path) else {
                 refuse("\"\(name)\" is no longer available.")
+                continue
+            }
+            if isOnAnotherDrive(source) {
+                refuse("\"\(name)\" is on a different drive or its identity could not be confirmed. Connect the other drive and try again, or start a new copy.")
                 continue
             }
             if !names.insert(comparable(name)).inserted {
@@ -569,8 +700,10 @@ final class CopyEngine: @unchecked Sendable {
     }
 
     /// Returns true if a matching copy was already there.
-    private func copyItem(_ entry: Entry, resume: Bool, report: inout CopyReport,
+    private func copyItem(_ entry: Entry, resume: Bool, destination: URL, report: inout CopyReport,
                           detailFailures: inout [String]) throws -> Bool {
+        let folder = entry.target.deletingLastPathComponent()
+        if resume { tidy(folder) }
         var replacing = false
         if resume, let existing = info(entry.target.path) {
             let type = existing.st_mode & S_IFMT
@@ -583,9 +716,19 @@ final class CopyEngine: @unchecked Sendable {
             replacing = true
         }
 
-        let folder = entry.target.deletingLastPathComponent()
-        let partial = folder.appendingPathComponent(partialName(for: entry.target.lastPathComponent)).path
-        try removePartial(partial)     // left by a copy that was cut off
+        // A file of the same size was expected to match, so no space was set
+        // aside. It doesn't, and the older one is kept, so make sure of it now.
+        var extra: Int64 = 0
+        if replacing && entry.kind == .file && entry.spaceNeeded == 0 && !entry.sharesData && entry.size > 0 {
+            extra = (entry.size + 4095) / 4096 * 4096
+            if let problem = SpaceLedger.shared.reserveMore(extra, on: freshURL(destination), for: id) {
+                throw Failure(message: problem)
+            }
+        }
+        defer { if extra > 0 { SpaceLedger.shared.used(extra, by: id) } }
+
+        let partial = folder.appendingPathComponent(partialName(for: runID)).path
+        try removePartial(partial)     // only if this run could not remove it before
         do {
             var detailsKept = true
             if entry.kind == .link {
@@ -601,14 +744,19 @@ final class CopyEngine: @unchecked Sendable {
             if replacing {
                 let kept = try setAside(entry.target)
                 do {
-                    try giveRealName(partial, entry.target.path)
+                    try moveWithoutReplacing(partial, entry.target.path)
                 } catch {
-                    _ = rename(kept.path, entry.target.path)
+                    // Put the older one back, unless something has taken its place.
+                    do {
+                        try moveWithoutReplacing(kept.path, entry.target.path)
+                    } catch {
+                        report.notes.append("The older \(entry.target.path) was kept as \"\(kept.lastPathComponent)\"")
+                    }
                     throw error
                 }
                 report.notes.append("\(entry.target.path) was different from the original. It was replaced, and the older one was kept as \"\(kept.lastPathComponent)\"")
             } else {
-                try giveRealName(partial, entry.target.path)
+                try moveWithoutReplacing(partial, entry.target.path)
             }
             if let flags = flags { _ = chflags(entry.target.path, flags) }
             if !detailsKept { detailFailures.append(entry.source.path) }
@@ -650,20 +798,13 @@ final class CopyEngine: @unchecked Sendable {
                 written += result
             }
             advance(count)
+            afterWriting?()
         }
         let detailsKept = fcopyfile(input, output, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0
         // Network drives can report a failed write only when the file is closed.
         isOpen = false
         if close(output) != 0 { throw lastError() }
         return detailsKept
-    }
-
-    private func giveRealName(_ partial: String, _ target: String) throws {
-        if renamex_np(partial, target, UInt32(RENAME_EXCL)) == 0 { return }
-        guard errno == ENOTSUP || errno == EINVAL || errno == ENOSYS else { throw lastError() }
-        // Some drives can't check and rename in one step.
-        if info(target) != nil { throw POSIXError(.EEXIST) }
-        if rename(partial, target) != 0 { throw lastError() }
     }
 
     /// Renames an item that differs from the original, so nothing is lost.
@@ -680,18 +821,23 @@ final class CopyEngine: @unchecked Sendable {
             let name = "\(base) (older copy \(formatter.string(from: Date()))\(extra))\(ending)"
             let kept = folder.appendingPathComponent(name)
             if info(kept.path) == nil {
-                try giveRealName(url.path, kept.path)
+                try moveWithoutReplacing(url.path, kept.path)
                 return kept
             }
             number += 1
         }
     }
 
-    /// The same every time for a given file, so a later run can tidy up.
-    private func partialName(for name: String) -> String {
-        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in name.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
-        return ".copydone-\(String(hash, radix: 16)).partial"
+    /// One name for each run. It works on one file at a time, so one is enough,
+    /// and nothing but that run can have made a file with this name.
+    private func partialName(for run: UUID) -> String { ".copydone-\(run.uuidString).partial" }
+
+    /// Removes what the runs before this one left in a folder when they were cut off.
+    private func tidy(_ folder: URL) {
+        guard !earlierRuns.isEmpty, tidiedFolders.insert(folder.path).inserted else { return }
+        for run in earlierRuns {
+            try? removePartial(folder.appendingPathComponent(partialName(for: run)).path)
+        }
     }
 
     private func removePartial(_ path: String) throws {
@@ -815,15 +961,20 @@ final class CopyEngine: @unchecked Sendable {
         let time = now()
         lastSent = time
         samples.append(Sample(time: time, bytes: bytesMoved, work: pacedDone))
-        samples.removeAll { time - $0.time > 10 }
+        samples.removeAll { time - $0.time > 60 }
 
         var progress = CopyProgress(phase: phase, currentName: currentName,
                                     fraction: workDone / workTotal)
+        // The speed is how fast it is going now. The time left goes by the last
+        // minute, so a run of small or large files doesn't make it jump about.
+        if let recent = samples.first(where: { time - $0.time <= 10 }) {
+            let seconds = time - recent.time
+            if seconds >= 1, bytesMoved > recent.bytes {
+                progress.bytesPerSecond = (bytesMoved - recent.bytes) / seconds
+            }
+        }
         if let first = samples.first {
             let seconds = time - first.time
-            if seconds >= 1, bytesMoved > first.bytes {
-                progress.bytesPerSecond = (bytesMoved - first.bytes) / seconds
-            }
             if seconds >= 3, pacedDone > first.work {
                 progress.secondsLeft = max(0, workTotal - workDone) / ((pacedDone - first.work) / seconds)
             }
@@ -883,4 +1034,29 @@ final class CopyEngine: @unchecked Sendable {
 
     /// URLs remember old answers, so ask through a new one.
     private func freshURL(_ url: URL) -> URL { URL(fileURLWithPath: url.path) }
+}
+
+/// Renames a file or link, but never onto something that is already there.
+/// `oneStep` is false only in the self-test, to try what is done for drives
+/// that can't check and rename in one step.
+func moveWithoutReplacing(_ from: String, _ to: String, oneStep: Bool = true) throws {
+    func failure() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    if oneStep {
+        if renamex_np(from, to, UInt32(RENAME_EXCL)) == 0 { return }
+        guard errno == ENOTSUP || errno == EINVAL || errno == ENOSYS else { throw failure() }
+    }
+    // Take the name first, with an empty file. That fails if anything has the
+    // name already, even if it appeared this instant.
+    let claim = open(to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard claim >= 0 else { throw failure() }
+    close(claim)
+    var details = stat()
+    guard lstat(to, &details) == 0, details.st_mode & S_IFMT == S_IFREG, details.st_size == 0 else {
+        throw POSIXError(.EEXIST)      // something has used it since, so leave it alone
+    }
+    if rename(from, to) != 0 {
+        let error = failure()
+        if lstat(to, &details) == 0, details.st_mode & S_IFMT == S_IFREG, details.st_size == 0 { unlink(to) }
+        throw error
+    }
 }

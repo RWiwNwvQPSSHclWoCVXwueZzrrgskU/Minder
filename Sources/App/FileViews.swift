@@ -235,7 +235,14 @@ final class ListFileView: NSObject, FileView, NSOutlineViewDataSource, NSOutline
         return n.children ?? []
     }
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { kids(item).count }
-    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { kids(item)[index] }
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        let children = kids(item)
+        guard children.indices.contains(index) else {
+            DispatchQueue.main.async { [weak outlineView] in outlineView?.reloadData() }
+            return NSObject()
+        }
+        return children[index]
+    }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? Node)?.item.isFolder == true }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
@@ -449,7 +456,7 @@ class IconFileView: NSObject, FileView, NSCollectionViewDataSource, NSCollection
     func collectionView(_ collectionView: NSCollectionView, numberOfItemsInSection section: Int) -> Int { items.count }
     func collectionView(_ collectionView: NSCollectionView, itemForRepresentedObjectAt indexPath: IndexPath) -> NSCollectionViewItem {
         let cell = collectionView.makeItem(withIdentifier: IconCell.id, for: indexPath)
-        if let cell = cell as? IconCell {
+        if let cell = cell as? IconCell, items.indices.contains(indexPath.item) {
             _ = cell.view
             cell.fill(items[indexPath.item])
             cell.onOpen = { [weak self] in self?.host?.openItems([$0]) }
@@ -459,7 +466,10 @@ class IconFileView: NSObject, FileView, NSCollectionViewDataSource, NSCollection
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) { selectionMoved() }
     func collectionView(_ collectionView: NSCollectionView, didDeselectItemsAt indexPaths: Set<IndexPath>) { selectionMoved() }
 
-    func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? { items[indexPath.item].url as NSURL }
+    func collectionView(_ collectionView: NSCollectionView, pasteboardWriterForItemAt indexPath: IndexPath) -> NSPasteboardWriting? {
+        guard items.indices.contains(indexPath.item) else { return nil }
+        return items[indexPath.item].url as NSURL
+    }
     func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: NSDraggingInfo,
                         proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                         dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
@@ -652,9 +662,15 @@ final class ColumnFileView: NSObject, FileView, NSTableViewDataSource, NSTableVi
         // Clearing a column's selection while moving back to its parent isn't a new choice.
         select(at: i)
     }
-    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? { column(tableView)?.items[row].name }
+    func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+        guard let c = column(tableView), c.items.indices.contains(row) else { return nil }
+        return c.items[row].name
+    }
 
-    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? { column(tableView)?.items[row].url as NSURL? }
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard let c = column(tableView), c.items.indices.contains(row) else { return nil }
+        return c.items[row].url as NSURL
+    }
     func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
         guard let c = column(tableView) else { return [] }
         if dropOperation == .on, c.items.indices.contains(row), c.items[row].isFolder { return Drop.operation(info, into: c.items[row].url) }

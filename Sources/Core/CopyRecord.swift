@@ -18,6 +18,31 @@ struct CopyRecord: Codable, Equatable {
     let saveChecksums: Bool
     var hadStarted: Bool
     let startedAt: Date
+    var runs: [UUID]? = nil
+    var volumes: [String: String]? = nil
+    // Persist before the first replacement or move. A crash here requires inspection.
+    var finalizing: Bool? = nil
+
+    var changesOriginals: Bool { isMove || items.contains(where: \.replaces) }
+    /// Nothing goes to the Bin until the drive says the new copy is safely stored.
+    func mustKeepOriginals(hasWriteWarning: Bool) -> Bool { changesOriginals && hasWriteWarning }
+    /// Called when the last step ends. It can be continued only if what it left behind is certain.
+    mutating func finishCheckpoint(settled: Bool) { if settled { finalizing = nil } }
+
+    var canReplay: Bool { finalizing != true && safePlan }
+    var safePlan: Bool {
+        guard destination.hasPrefix("/"), !destination.utf8.contains(0), !items.isEmpty else { return false }
+        var targets = Set<String>(), sources = Set<String>()
+        for item in items {
+            guard item.source.hasPrefix("/"), !item.source.utf8.contains(0), sources.insert(item.source).inserted else { return false }
+            for path in Set([item.workingName, item.finalName]) {
+                let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+                guard !path.utf8.contains(0), !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
+                      targets.insert(path.lowercased()).inserted else { return false }
+            }
+        }
+        return true
+    }
 
     static func items(for steps: [TransferStep], exists: (URL) -> Bool) -> [CopyItem] {
         var claimed = Set(steps.map { $0.destination.lastPathComponent.lowercased() })
@@ -38,11 +63,12 @@ struct CopyRecord: Codable, Equatable {
     static func load(_ file: URL) -> [CopyRecord] {
         (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([CopyRecord].self, from: $0) } ?? []
     }
-    static func save(_ records: [CopyRecord], to file: URL) {
+    @discardableResult static func save(_ records: [CopyRecord], to file: URL) -> Bool {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(records).write(to: file, options: .atomic)
-        } catch { NSLog("Minder could not save its unfinished copies: %@", "\(error)") }
+            return true
+        } catch { NSLog("Minder could not save its unfinished copies: %@", "\(error)"); return false }
     }
 }
 
@@ -56,33 +82,42 @@ struct LandedCopy {
 enum CopyFinish {
     /// Runs only after every item has been copied and checked. Gives replacements their
     /// real names, and for a move puts the originals in the Bin. Stops at the first
-    /// failure and says which items were completely done.
+    /// failure and says which items were completely done. `settled` is false if an item that
+    /// failed could not be put back as it was, so someone has to look before it's tried again.
     static func apply(_ items: [CopyItem], in folder: URL, move: Bool,
-                      exists: (URL) -> Bool, trash: (URL) throws -> URL) -> (landed: [LandedCopy], done: Int, error: Error?) {
+                      exists: (URL) -> Bool, trash: (URL) throws -> URL) -> (landed: [LandedCopy], done: Int, error: Error?, settled: Bool) {
         let fm = FileManager.default
         var landed: [LandedCopy] = []
         for (i, item) in items.enumerated() {
             let source = URL(fileURLWithPath: item.source)
             let final = folder.appendingPathComponent(item.finalName)
-            var old: URL?
+            var old: URL?, settled = true
             do {
+                let staged = folder.appendingPathComponent(item.workingName)
+                guard exists(staged), !move || exists(source) else { throw CocoaError(.fileNoSuchFile) }
                 if item.replaces {
                     if exists(final) { old = try trash(final) }
                     do { try fm.moveItem(at: folder.appendingPathComponent(item.workingName), to: final) } catch {
-                        if let old, !exists(final) { try? fm.moveItem(at: old, to: final) }
+                        if let old {        // put the older version back
+                            settled = !exists(final) && (try? fm.moveItem(at: old, to: final)) != nil
+                        }
                         throw error
                     }
                 }
-            } catch { return (landed, i, error) }
-            // From here the copy is in place, so it counts even if the original can't be binned.
+            } catch { return (landed, i, error, settled) }
+            // A missing destination is still unfinished. Never register its path for Undo.
+            guard exists(final) else {
+                return (landed, i, CocoaError(.fileNoSuchFile), false)
+            }
+            // The copy is present even if putting the source in the Bin fails.
             do {
                 let original = move ? try trash(source) : nil
                 landed.append(LandedCopy(source: source, result: final, replacedInBin: old, originalInBin: original))
             } catch {
                 landed.append(LandedCopy(source: source, result: final, replacedInBin: old, originalInBin: nil))
-                return (landed, i + 1, error)
+                return (landed, i + 1, error, settled)
             }
         }
-        return (landed, items.count, nil)
+        return (landed, items.count, nil, true)
     }
 }

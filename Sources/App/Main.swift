@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             add(m, "Two Panes", #selector(W.showTwoPanes(_:)), "2", [.command, .option])
             add(m, "Two Tabs", #selector(W.showTwoTabs(_:)), "3", [.command, .option])
             add(m, "Swap Panes", #selector(W.swapPanes(_:)))
+            add(m, "Reset View", #selector(W.resetView(_:)))
             m.addItem(.separator())
             add(m, "Customise Sidebar…", #selector(W.customiseSidebar(_:)))
             add(m, "Lock Sidebar", #selector(W.toggleSidebarLock(_:)), "l", [.command, .option])

@@ -51,26 +51,31 @@ The active pane has a coloured strip along the top. Sidebar clicks, menus and se
 | Copy / move selection to the other pane | F5 / F6 |
 | Open selected folder in the other pane | Option-Command-O |
 
-The three icons in the toolbar do the same. With **Two Tabs** both folders stay open but you see one at a time, across the full width. Click a tab to switch, or drop files on it to put them in its folder. Everything that works between panes works between tabs.
+The three icons in the toolbar do the same. The view buttons change the active pane. **Reset View**, the curved arrow beside them, goes back to two lists side by side, and keeps your folders open. With **Two Tabs** both folders stay open but you see one at a time, across the full width. Click a tab to switch, drop files on it to put them in its folder, or click its **x** to keep only the other folder. Everything that works between panes works between tabs.
 
 Dragging follows Finder: moves within a drive, copies between drives. Hold Option to copy, Command to move.
 
 ## Copying
 
-Copies use the engine from [Copy Done](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/CopyDone) 1.3.
+Copies use the engine from [Copy Done](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/CopyDone) 1.4.
 
 - Every file is read back and compared with its original, then both sides are counted again.
 - The Copies window (Option-Command-0) opens if a copy takes more than a second. The result stays there until you dismiss it.
+- It shows whether it is copying (step 1 of 2) or checking (step 2 of 2), with a timer. The total time stays with the result.
+- **Queue copies** runs one at a time. The rest wait their turn, and so does one you continue.
+- Continue makes sure it has the same drives as before, not others with the same names.
 - Stop works partway through a file. Continue copies only what's missing, even after a crash or restart.
 - **Save checksums** stores a SHA-256 list beside the copy. **Check a Copy** checks against it later. If the setting was off, **Save Checksums Now** on a finished copy lists it as it is at that moment.
 - Moving within a drive is instant. Moving to another drive makes a checked copy, then puts the originals in the Bin, so space on the first drive is freed once you empty it.
+- If a drive can’t confirm that it has stored a copy, nothing is replaced and no originals go to the Bin.
+- If Minder is cut off during the last step of a move or replacement, it asks you to check both folders instead of guessing what was done.
 
 ## Checking names
 
-Built from [Name Fixer](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/DriveNameFixer) 1.1.
+Built from [Name Fixer](https://github.com/RWiwNwvQPSSHclWoCVXwueZzrrgskU/DriveNameFixer) 1.2.
 
 - Before copying to an exFAT, FAT or NTFS drive, Minder checks the names for characters the drive doesn't allow, clashes, and names or paths that are too long. If it finds any, choose **Review Names**, **Copy Anyway** or **Cancel**.
-- Reviewing renames the **originals**, one at a time, and only when you click **Approve Rename**. **Undo Last Rename** steps back while the window is open. **Copy Now** then starts the copy.
+- Reviewing renames the **originals**, one at a time, and only when you click **Approve Rename**. **Undo Last Rename** steps back while the window is open, and asks first if the last one was in a different folder. **Copy Now** then starts the copy.
 - Renaming can break links in apps that remember where files are, such as Rekordbox.
 - **File > Check Names** checks the selection, or the whole folder, at any time. **File > Check Names Before Copying** turns the automatic check on or off.
 - Each rename is recorded in `~/Library/Logs/NameFixer.log`.

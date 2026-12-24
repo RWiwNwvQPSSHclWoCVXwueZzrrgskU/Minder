@@ -1,4 +1,4 @@
-// Name Fixer's window, almost as it is in Name Fixer 1.1.
+// Name Fixer's window, almost as it is in Name Fixer 1.2.
 import SwiftUI
 import AppKit
 
