@@ -468,6 +468,8 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         guard !urls.isEmpty else { return }
         FileOps.shared.transfer(urls, into: workingFolder, move: move, window: view.window) { [weak self] in self?.pendingSelect = $0 }
     }
+    @objc func copyToDrives(_ sender: Any?) { SeveralDrives.choose(selection.map(\.url)) }
+    @objc func putBack(_ sender: Any?) { FileOps.shared.putBack(selection.map(\.url)) }
     @objc func copyToOtherPane(_ sender: Any?) { otherPane?()?.bring(selection.map(\.url), move: false) }
     @objc func moveToOtherPane(_ sender: Any?) { otherPane?()?.bring(selection.map(\.url), move: true) }
 
@@ -538,6 +540,8 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         case #selector(showPackage(_:)): return one && selection[0].isDirectory && !selection[0].isFolder
         case #selector(openInNewTab(_:)): return folders
         case #selector(openInOtherPane(_:)): item.title = "Open in \(otherWord)"; return two
+        case #selector(putBack(_:)): return any && selection.allSatisfy { Places.isInBin($0.url) }
+        case #selector(copyToDrives(_:)): return any && !selection.contains { Places.isInBin($0.url) }
         case #selector(copyToOtherPane(_:)): item.title = "Copy to \(otherWord)"; return two && any
         case #selector(moveToOtherPane(_:)): item.title = "Move to \(otherWord)"; return two && any
         case #selector(paste(_:)), #selector(pasteMoving(_:)): return !pasteboardFiles.isEmpty && !isSearching
@@ -592,7 +596,7 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         }
         if isSearching { add("Show in Enclosing Folder", #selector(revealInFolder(_:))) }
         menu.addItem(.separator())
-        if Places.isInBin(first.url) { add("Delete Immediately…", #selector(deleteSelection(_:))) } else { add("Move to Bin", #selector(trashSelection(_:))) }
+        if Places.isInBin(first.url) { add("Put Back", #selector(putBack(_:))); add("Delete Immediately…", #selector(deleteSelection(_:))) } else { add("Move to Bin", #selector(trashSelection(_:))) }
         menu.addItem(.separator())
         add("Get Info", #selector(getInfo(_:))); add("Rename", #selector(renameSelection(_:)))
         add("Compress", #selector(compressSelection(_:))); add("Duplicate", #selector(duplicateSelection(_:)))
@@ -601,6 +605,7 @@ final class PaneController: NSViewController, FileViewHost, NSMenuItemValidation
         menu.addItem(.separator())
         add("Copy", #selector(copy(_:))); add("Copy as Pathname", #selector(copyPath(_:)))
         if two { add("Copy to \(otherWord)", #selector(copyToOtherPane(_:))); add("Move to \(otherWord)", #selector(moveToOtherPane(_:))) }
+        if !Places.isInBin(first.url) { add("Copy to Several Drives…", #selector(copyToDrives(_:))) }
         add("Share…", #selector(share(_:)))
         menu.addItem(.separator())
         menu.addItem(withTitle: "Tags", action: nil, keyEquivalent: "").submenu = Self.tagMenu(target: self)

@@ -29,21 +29,7 @@ final class FileOps {
     }
 
     private func transferNow(_ sources: [URL], into folder: URL, move: Bool, done: (([URL]) -> Void)?) {
-        var remembered: ConflictChoice?
-        let steps: [TransferStep]
-        do {
-            guard let plan = try Transfer.plan(
-                sources, into: folder, move: move,
-                exists: Self.exists, isDirectory: Self.isRealDirectory,
-                ask: { source, canReplace in
-                    if let r = remembered, !(r == .replace && !canReplace) { return r }
-                    let (choice, all) = self.askConflict(source, folder: folder, canReplace: canReplace, many: sources.count > 1)
-                    if all { remembered = choice }
-                    return choice
-                }) else { return }
-            steps = plan
-        } catch { return show(error) }
-        guard !steps.isEmpty else { return }
+        guard let steps = plan(sources, into: folder, move: move), !steps.isEmpty else { return }
 
         // A move within a drive only renames, so it's instant. Everything else is a
         // real copy, which Copy Done's engine makes and checks.
@@ -54,10 +40,26 @@ final class FileOps {
         rename(steps.filter(isRename), done: done)
     }
 
-    private func rename(_ steps: [TransferStep], done: (([URL]) -> Void)?) {
+    /// Asks about anything that is already there. Nil if you chose Stop, or it can't be done.
+    func plan(_ sources: [URL], into folder: URL, move: Bool, canSkip: Bool = false) -> [TransferStep]? {
+        var remembered: ConflictChoice?
+        do {
+            return try Transfer.plan(
+                sources, into: folder, move: move,
+                exists: Self.exists, isDirectory: Self.isRealDirectory,
+                ask: { source, canReplace in
+                    if let r = remembered, !(r == .replace && !canReplace) { return r }
+                    let (choice, all) = self.askConflict(source, folder: folder, canReplace: canReplace, many: sources.count > 1, canSkip: canSkip)
+                    if all { remembered = choice }
+                    return choice
+                })
+        } catch { show(error); return nil }
+    }
+
+    private func rename(_ steps: [TransferStep], title: String = "Moving", undoName: String = "Move", done: (([URL]) -> Void)?) {
         guard !steps.isEmpty else { return }
 
-        run(title: "Moving", count: steps.count, work: { cancelled, progress in
+        run(title: title, count: steps.count, work: { cancelled, progress in
             var finished: [Done] = []
             for (i, step) in steps.enumerated() {
                 if cancelled() { break }
@@ -67,7 +69,7 @@ final class FileOps {
             return (finished, nil)
         }, finish: { finished in
             if !finished.isEmpty {
-                self.registerUndo("Move") { self.reverse(finished) }
+                self.registerUndo(undoName) { self.reverse(finished) }
             }
             done?(finished.map(\.result))
         })
@@ -151,7 +153,50 @@ final class FileOps {
         guard let landed = result as URL? else {
             throw Transfer.Refused(errorDescription: "“\(url.lastPathComponent)” was moved to the Bin, but macOS didn’t say where it went.")
         }
+        if !Places.isInBin(url) { binLog.record(original: url, binned: landed) }
         return landed
+    }
+
+    // Beside the unfinished copies, in the folder with the app's earlier name.
+    nonisolated static let binLog = BinLog(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Mfinder/bin.jsonl"))
+
+    /// Puts things back where they were before Minder binned them. For anything else, or if
+    /// that folder isn't there now, it asks where they should go.
+    func putBack(_ urls: [URL]) {
+        let known = urls.map { (binned: $0, original: Self.binLog.original(of: $0)) }
+        let coming = Set(known.compactMap { $0.original?.path })
+        var ready: [(binned: URL, original: URL)] = [], homeless: [URL] = []
+        for (binned, original) in known {
+            guard let original else { homeless.append(binned); continue }
+            let parent = original.deletingLastPathComponent().resolvingSymlinksInPath()
+            let here = Self.isRealDirectory(parent) && Self.device(parent) == Self.device(binned)
+            if here || coming.contains(original.deletingLastPathComponent().path) { ready.append((binned, original)) } else { homeless.append(binned) }
+        }
+        var remembered: ConflictChoice?
+        guard let steps = PutBack.plan(ready, exists: Self.exists, isDirectory: Self.isRealDirectory, ask: { original in
+            if let remembered { return remembered }
+            let (choice, all) = self.askConflict(original, folder: original.deletingLastPathComponent(), canReplace: true, many: ready.count > 1)
+            if all { remembered = choice }
+            return choice
+        }) else { return }
+        rename(steps, title: "Putting back", undoName: "Put Back", done: nil)
+        if !homeless.isEmpty { chooseHome(for: homeless) }
+    }
+
+    private func chooseHome(for urls: [URL]) {
+        let one = urls.count == 1
+        let alert = NSAlert()
+        alert.messageText = one ? "Where should “\(Naming.toDisplay(urls[0].lastPathComponent))” go?" : "Where should \(urls.count) items go?"
+        alert.informativeText = "Minder doesn’t know where \(one ? "it" : "they") came from, or that folder isn’t there now. It only remembers what Minder 1.4 or later moved to the Bin."
+        alert.addButton(withTitle: "Choose Folder…"); alert.addButton(withTitle: "Leave in Bin")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true
+        panel.prompt = "Put Here"
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        guard !Places.isInBin(folder) else { return NSSound.beep() }
+        transfer(urls, into: folder, move: true, window: nil)
     }
 
     func deleteForever(_ urls: [URL]) {
@@ -332,14 +377,14 @@ final class FileOps {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    private func askConflict(_ source: URL, folder: URL, canReplace: Bool, many: Bool) -> (ConflictChoice, Bool) {
+    private func askConflict(_ source: URL, folder: URL, canReplace: Bool, many: Bool, canSkip: Bool = false) -> (ConflictChoice, Bool) {
         let alert = NSAlert()
         alert.messageText = "“\(Naming.toDisplay(source.lastPathComponent))” already exists in “\(Places.displayName(folder))”."
         alert.informativeText = canReplace ? "If you replace it, the existing item goes to the Bin." : "It can’t be replaced here, but you can keep both."
         var choices: [ConflictChoice] = [.keepBoth]
         alert.addButton(withTitle: "Keep Both")
         if canReplace { alert.addButton(withTitle: "Replace"); choices.append(.replace) }
-        if many { alert.addButton(withTitle: "Skip"); choices.append(.skip) }
+        if many || canSkip { alert.addButton(withTitle: canSkip && !many ? "Skip This Drive" : "Skip"); choices.append(.skip) }
         alert.addButton(withTitle: "Stop"); choices.append(.stop)
         alert.showsSuppressionButton = many
         alert.suppressionButton?.title = "Do this for all"

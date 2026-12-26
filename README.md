@@ -66,6 +66,7 @@ Copies use the engine from [Copy Done](https://github.com/RWiwNwvQPSSHclWoCVXwue
 - Continue makes sure it has the same drives as before, not others with the same names.
 - Stop works partway through a file. Continue copies only what's missing, even after a crash or restart.
 - **Save checksums** stores a SHA-256 list beside the copy. **Check a Copy** checks against it later. If the setting was off, **Save Checksums Now** on a finished copy lists it as it is at that moment.
+- **Copy to Several Drives** (File menu, or right-click) copies the same things to every drive you tick, at the top level. Any questions come first, then the copies run one after another, each checked. It turns on **Queue copies**.
 - Moving within a drive is instant. Moving to another drive makes a checked copy, then puts the originals in the Bin, so space on the first drive is freed once you empty it.
 - If a drive can’t confirm that it has stored a copy, nothing is replaced and no originals go to the Bin.
 - If Minder is cut off during the last step of a move or replacement, it asks you to check both folders instead of guessing what was done.
@@ -115,12 +116,13 @@ Renaming can break links in apps that remember where files are, such as Rekordbo
 ## Safety
 
 - Replace keeps the old item until the new copy has been checked, then moves it to the Bin.
-- Command-Z undoes copy, move, rename, new folder and Move to Bin. There is no redo.
+- **Put Back** (right-click something in the Bin) returns it to the folder it came from. If something with that name is there now, it asks. It knows about anything Minder 1.4 or later moved to the Bin, and asks where to put the rest.
+- Command-Z undoes copy, move, rename, new folder, Move to Bin and Put Back. There is no redo.
 - Delete Immediately and Empty Bin are permanent, and ask first.
 
 ## Not included
 
-- Smart Folders, the iCloud "Shared" list, network browsing, Put Back.
+- Smart Folders, the iCloud "Shared" list, network browsing.
 - Dropping attachments straight from apps such as Mail that send a promise instead of a file.
 - The desktop and other apps' Open and Save windows. Those stay with Finder and macOS.
 

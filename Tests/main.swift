@@ -283,6 +283,37 @@ var moves = 0
 check((try? BatchRename.run(st) { a, b in moves += 1; if moves == 4 { throw Nope() }; try mv(a, b) }) == nil && rd("1") == "1" && rd("2") == "2" && rd("dir/in") == "dir/in", "a failure puts everything back")
 try? fm.removeItem(at: bd)
 
+// Put Back
+let pb = fm.temporaryDirectory.appendingPathComponent("pb-\(UUID().uuidString)").resolvingSymlinksInPath()
+func pu(_ p: String) -> URL { pb.appendingPathComponent(p) }
+func pw(_ p: String) { try! fm.createDirectory(at: pu(p).deletingLastPathComponent(), withIntermediateDirectories: true); try! Data(p.utf8).write(to: pu(p)) }
+["home/a.txt", "home/F/in/x.txt", "home/b.txt"].forEach(pw); try! fm.createDirectory(at: pu("bin"), withIntermediateDirectories: true)
+let logFile = pu("log/bin.jsonl"), log = BinLog(logFile)
+func bin(_ from: String, _ to: String) { try! fm.moveItem(at: pu(from), to: pu(to)); log.record(original: pu(from), binned: pu(to)) }
+bin("home/a.txt", "bin/a 2.txt"); bin("home/F", "bin/F"); bin("home/b.txt", "bin/b.txt")
+check(log.original(of: pu("bin/a 2.txt"))?.path == pu("home/a.txt").path, "remembers where it came from, and its old name")
+check(log.original(of: pu("bin/F/in/x.txt"))?.path == pu("home/F/in/x.txt").path, "something inside a binned folder")
+check(log.original(of: pu("bin/other")) == nil, "says so if it doesn't know")
+if let h = try? FileHandle(forWritingTo: logFile) { _ = try? h.seekToEnd(); try? h.write(contentsOf: Data("\n{\"binned\":\"/x".utf8)); try? h.close() }
+pw("home/c.txt"); bin("home/c.txt", "bin/c.txt")
+let reread = BinLog(logFile)
+check(reread.original(of: pu("bin/c.txt"))?.path == pu("home/c.txt").path && reread.original(of: pu("bin/F")) != nil, "survives a restart and a half-written line")
+try! fm.removeItem(at: pu("bin/b.txt"))
+check(BinLog(logFile).original(of: pu("bin/b.txt")) == nil && !(try! String(contentsOf: logFile, encoding: .utf8)).contains("b.txt"), "forgets what has left the Bin")
+try! fm.removeItem(at: pu("bin/c.txt")); usleep(20000); pw("bin/keep"); pw("bin/c.txt")
+try! fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)], ofItemAtPath: pu("bin/c.txt").path)
+let sameNumber = DiskInfo(pu("bin/c.txt").path).map { i in (try! String(contentsOf: logFile, encoding: .utf8)).contains("\"inode\":\(i.inode),") } ?? false
+check(sameNumber || reread.original(of: pu("bin/c.txt")) == nil, "a different file with the same name isn't mistaken for it")
+func back(_ i: [(String, String)], _ there: Set<String>, _ c: ConflictChoice) -> [String]? {
+    PutBack.plan(i.map { (binned: URL(fileURLWithPath: $0.0), original: URL(fileURLWithPath: $0.1)) }, exists: { there.contains($0.path) },
+                 isDirectory: { _ in false }, ask: { _ in c })?.map { $0.destination.path + ($0.replaces ? " R" : "") }
+}
+check(back([("/b/x", "/h/F/x"), ("/b/F", "/h/F")], [], .stop)! == ["/h/F", "/h/F/x"], "folders go back before what was in them")
+check(back([("/b/a", "/h/a.txt")], ["/h/a.txt"], .keepBoth)! == ["/h/a 2.txt"] && back([("/b/a", "/h/a.txt")], ["/h/a.txt"], .replace)! == ["/h/a.txt R"], "keeps both, or replaces")
+check(back([("/b/a", "/h/a.txt")], ["/h/a.txt"], .stop) == nil && back([("/b/a", "/h/a.txt"), ("/b/c", "/h/c")], ["/h/a.txt"], .skip)! == ["/h/c"], "stops, or skips one")
+check(back([("/b/a", "/h/a.txt"), ("/b/a 2", "/h/A.txt")], [], .replace)! == ["/h/a.txt", "/h/A 2.txt"], "two from the same place never land on each other")
+try? fm.removeItem(at: pb)
+
 var h = History(URL(fileURLWithPath: "/1"))
 h.go(URL(fileURLWithPath: "/2")); _ = h.goBack()
 check(h.current.path == "/1" && h.goForward() && h.current.path == "/2" && !h.goForward(), "history")
